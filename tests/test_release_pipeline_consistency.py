@@ -78,12 +78,15 @@ if any(flag not in final_workflow for flag in ("--profile industry", "--protect-
 if "--profile industry" not in codemagic or "--protect-so" not in codemagic:
     raise SystemExit("FAIL: expected XopProtector profile/SO protection is not configured")
 
-# NOTE (Phase 3, version bump): the workflow still produces 6.0.0-named
-# artifacts because the GitHub App lacks the workflows permission to update
-# .github/workflows/alvsia-final-release.yml. When the workflow artifact
-# rename to 6.0.4 lands, this assertion must move to 6.0.4 with it.
-if "ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk" not in final_workflow:
-    raise SystemExit("FAIL: GitHub final workflow does not publish the 6.0.0 Xop artifact")
+# NOTE (Phase 8): the final workflow now publishes 6.0.4-named artifacts
+# (commit 91bc631e: ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk, upload-artifact
+# ALVSIA_SMART_PREMIUM_6.0.4-final-xop-signed). The expected artifact name is
+# derived from the Gradle versionName above, so the check stays in step with
+# the release identity instead of pinning a stale version.
+xop_version = version_name.split("-")[0]  # "6.0.4" from "6.0.4-smart-premium"
+expected_xop_artifact = f"ALVSIA_SMART_PREMIUM_{xop_version}-xop-signed.apk"
+if expected_xop_artifact not in final_workflow:
+    raise SystemExit(f"FAIL: GitHub final workflow does not publish the {xop_version} Xop artifact")
 if "python3 tools/prepare_xop_final.py" not in final_workflow:
     raise SystemExit("FAIL: Xop native provenance normalization is missing")
 if "6.0.4-smart-premium" not in readme or "Version code | 104" not in readme:

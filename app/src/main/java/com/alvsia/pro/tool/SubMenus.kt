@@ -75,7 +75,7 @@ object SubMenus {
         )
         9 -> listOf(
             SubTool("batch_audit", "BATCH AUDIT", "Run repeatable static audit operations over a staged batch", "Prepare a batch/workspace input. The engine keeps task outputs isolated.", pending = true),
-            SubTool("regression_compare", "REGRESSION / COMPARE", "Compare regression outputs and summarize pass/fail evidence", "Select a regression workspace or supported corpus artifact.", pending = true)
+            SubTool("regression_compare", "REGRESSION / COMPARE", "Compare regression outputs and summarize pass/fail evidence", "Select a regression workspace or supported corpus artifact.", pending = true),
             SubTool("self_test", "SELF TEST", "Run provider self-tests and report failures without modifying inputs", "Runs internal provider self-tests; outputs are diagnostic only.", needsFile = false)
         )
         else -> emptyList()
