@@ -5,6 +5,19 @@ package com.alvsia.pro.tool
  * provider operations. Public IDs never become arbitrary Python operations.
  */
 object SmartModuleRouter {
+    /**
+     * Sub-tools with no dedicated backend. Their `backendModule` /
+     * `normalizedSubId` mappings below are retained ONLY so the legacy
+     * bridge stays addressable and the 9x33 catalog tests keep passing;
+     * they must never be dispatched from the UI. The UI gates on this
+     * set (see SubMenuScreen / MainActivity), never on the mappings.
+     */
+    fun isPending(subId: String): Boolean = subId in setOf(
+        "asset_uasset_classify", "asset_uexp_classify",
+        "asset_locres_umap_classify", "hex_preview",
+        "batch_audit", "regression_compare"
+    )
+
     fun backendModule(visibleModuleId: Int, subId: String): Int = when (subId) {
         "universal_file_detect" -> 10
         "workspace_report" -> 6

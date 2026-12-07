@@ -369,6 +369,9 @@ class MainActivity : ComponentActivity() {
                         items = SubMenus.forModule(moduleId),
                         onBack = { screen = moduleReturnScreen },
                         onSelect = { sub ->
+                            // Pending sub-tools are visible but never dispatchable;
+                            // the row is already non-clickable in SubMenuScreen.
+                            if (SmartModuleRouter.isPending(sub.id)) return@SubMenuScreen
                             activeSub = sub
                             activeTaskId = TaskCenter.tasks.lastOrNull { it.moduleId == moduleId && it.subId == sub.id }?.id
                             screen = "tool"

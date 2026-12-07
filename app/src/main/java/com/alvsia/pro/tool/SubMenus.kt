@@ -5,7 +5,10 @@ data class SubTool(
     val title: String,
     val desc: String,
     val guide: String,
-    val needsFile: Boolean = true
+    val needsFile: Boolean = true,
+    /** True when the named feature has no dedicated backend yet. Pending
+     *  sub-tools are listed for transparency but are never dispatchable. */
+    val pending: Boolean = false
 )
 
 /** ALVSIA SMART PREMIUM 6.0.0 — public contract: 9 menus / 33 sub-tools. */
@@ -44,9 +47,9 @@ object SubMenus {
             SubTool("pak_repack", "REPACK MODIFIED TREE", "Rebuild a modified PAK and verify the resulting archive", "Select the base PAK and prepare WORK/MOD or the staged edit tree.")
         )
         4 -> listOf(
-            SubTool("asset_uasset_classify", "UASSET CLASSIFY", "Classify UAsset headers, names, exports and imports", "Select a .uasset or related Unreal asset."),
-            SubTool("asset_uexp_classify", "UEXP / UBULK CLASSIFY", "Classify UExp/UBulk payloads and linked asset families", "Select .uexp/.ubulk/.uasset material."),
-            SubTool("asset_locres_umap_classify", "LOCRES / UMAP CLASSIFY", "Classify localization/map assets and structural metadata", "Select .locres/.umap or related Unreal files."),
+            SubTool("asset_uasset_classify", "UASSET CLASSIFY", "Classify UAsset headers, names, exports and imports", "Select a .uasset or related Unreal asset.", pending = true),
+            SubTool("asset_uexp_classify", "UEXP / UBULK CLASSIFY", "Classify UExp/UBulk payloads and linked asset families", "Select .uexp/.ubulk/.uasset material.", pending = true),
+            SubTool("asset_locres_umap_classify", "LOCRES / UMAP CLASSIFY", "Classify localization/map assets and structural metadata", "Select .locres/.umap or related Unreal files.", pending = true),
             SubTool("asset_report", "ASSET REPORT", "Generate hashes, size, type and structural evidence for assets", "Select an asset or asset workspace.")
         )
         5 -> listOf(
@@ -68,11 +71,11 @@ object SubMenus {
             SubTool("file_report", "FILE REPORT", "File type, size, hashes and structural evidence", "Select any supported file."),
             SubTool("strings", "STRINGS", "Bounded printable-string extraction", "Select any supported binary or text artifact."),
             SubTool("entropy", "ENTROPY", "Entropy map and high-entropy region report", "Select a binary artifact."),
-            SubTool("hex_preview", "HEX PREVIEW", "Bounded hexadecimal preview with offsets and file evidence", "Select a binary artifact.")
+            SubTool("hex_preview", "HEX PREVIEW", "Bounded hexadecimal preview with offsets and file evidence", "Select a binary artifact.", pending = true)
         )
         9 -> listOf(
-            SubTool("batch_audit", "BATCH AUDIT", "Run repeatable static audit operations over a staged batch", "Prepare a batch/workspace input. The engine keeps task outputs isolated."),
-            SubTool("regression_compare", "REGRESSION / COMPARE", "Compare regression outputs and summarize pass/fail evidence", "Select a regression workspace or supported corpus artifact."),
+            SubTool("batch_audit", "BATCH AUDIT", "Run repeatable static audit operations over a staged batch", "Prepare a batch/workspace input. The engine keeps task outputs isolated.", pending = true),
+            SubTool("regression_compare", "REGRESSION / COMPARE", "Compare regression outputs and summarize pass/fail evidence", "Select a regression workspace or supported corpus artifact.", pending = true)
             SubTool("self_test", "SELF TEST", "Run provider self-tests and report failures without modifying inputs", "Runs internal provider self-tests; outputs are diagnostic only.", needsFile = false)
         )
         else -> emptyList()

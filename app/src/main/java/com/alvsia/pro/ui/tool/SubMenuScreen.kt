@@ -91,7 +91,7 @@ fun SubMenuScreen(
                             else AlvisiaBlue.copy(alpha = 0.35f),
                             RoundedCornerShape(12.dp)
                         )
-                        .clickable { onSelect(item) }
+                        .clickable(enabled = !item.pending) { onSelect(item) }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -106,13 +106,15 @@ fun SubMenuScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(item.title,
-                            color = if (isFav) Color.White else AlvisiaSilver,
+                        Text(if (item.pending) "${item.title} · PENDING" else item.title,
+                            color = if (item.pending) AlvisiaSilver.copy(alpha = 0.45f)
+                                else if (isFav) Color.White else AlvisiaSilver,
                             fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text(item.desc, color = AlvisiaSilver.copy(alpha = 0.55f), fontSize = 11.sp)
+                        Text(if (item.pending) "Not implemented yet — no dedicated backend. Shown for transparency only."
+                            else item.desc, color = AlvisiaSilver.copy(alpha = 0.55f), fontSize = 11.sp)
                         Text(item.guide, color = AlvisiaSilver.copy(alpha = 0.4f), fontSize = 9.sp, maxLines = 2)
                     }
-                    Text("→", color = AlvisiaCyan, fontSize = 18.sp)
+                    Text(if (item.pending) "—" else "→", color = AlvisiaCyan, fontSize = 18.sp)
                 }
             }
         }
