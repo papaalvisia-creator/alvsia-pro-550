@@ -172,10 +172,14 @@ jobs:
           assert re.fullmatch(r"[0-9a-f]{64}", digest) and set(digest) != {"0"}, "refusing placeholder DEX hash"
           p = pathlib.Path("app/build.gradle.kts")
           s = p.read_text()
-          old = '"0000000000000000000000000000000000000000000000000000000000000000"'
+          # NOTE (Phase 8): the placeholder is written Kotlin-escaped in
+          # build.gradle.kts (\"<64 zeros>\"), so match the 64 zeros
+          # themselves and replace only the digits, keeping the
+          # surrounding quotes/escapes intact.
+          old = "0" * 64
           if s.count(old) != 1:
               raise SystemExit("DEX_SHA256 placeholder missing or ambiguous in app/build.gradle.kts")
-          p.write_text(s.replace(old, '"%s"' % digest))
+          p.write_text(s.replace(old, digest))
           print("DEX_SHA256 patched: %s..." % digest[:16])
           PY
           # Rebuild so the shipped APK carries a non-zero attestation, then
