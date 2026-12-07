@@ -122,6 +122,24 @@ jobs:
           p.write_text(s.replace(old,"static const unsigned char _alvsia_seal_seed[32] = {"+values+"};"))
           PY
 
+      - name: Verify seal ran (fail-closed)
+        run: |
+          set -euo pipefail
+          # A skipped seal must fail here, not silently ship unsealed code.
+          # The native seed placeholder is gone only if the seal step above ran.
+          if grep -Fq 'static const unsigned char _alvsia_seal_seed[32] = {0};' app/src/main/cpp/rasp_guard.cpp; then
+            echo "ERROR: seal seed placeholder still present; seal step did not run"
+            exit 1
+          fi
+          # seal_python.py --seal writes one .alv per protected module
+          # (28 entries in MODULES) under app/src/main/python/sealed/.
+          SEALED_COUNT=$(find app/src/main/python/sealed -maxdepth 1 -type f -name '*.alv' | wc -l)
+          if [ "$SEALED_COUNT" -lt 28 ]; then
+            echo "ERROR: only $SEALED_COUNT sealed .alv payloads present (expected >= 28); seal step did not run"
+            exit 1
+          fi
+          echo "PASS: seal ran (native seed patched, $SEALED_COUNT sealed payloads)"
+
       - name: Build unsigned APK
         env:
           CHAQUOPY_BUILD_PYTHON: python3.12
@@ -132,8 +150,51 @@ jobs:
           APK=$(find app/build/outputs/apk/release -type f -name '*.apk' | head -n 1)
           test -s "$APK"
           mkdir -p validation-artifacts
-          cp "$APK" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0_unsigned.apk
-          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0_unsigned.apk
+          cp "$APK" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+
+      - name: Patch DEX attestation (fail-closed)
+        env:
+          CHAQUOPY_BUILD_PYTHON: python3.12
+        run: |
+          set -euo pipefail
+          # NOTE (Slice 2): BuildConfig.DEX_SHA256 is baked into classes.dex,
+          # so a hash of the DEX can never equal itself after patching. This
+          # records the first-pass DEX hash as a presence attestation
+          # (non-zero proves the seal/attestation ran); DexGuardian's XOP
+          # path supersedes it at runtime via PDX1/HMAC checks. A
+          # self-consistent DEX hash needs a DexGuardian change (hash with
+          # the constant masked out). Do not treat this as a verified digest.
+          python3 - <<'PY'
+          import hashlib, pathlib, re, sys, zipfile
+          apk = pathlib.Path("validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk")
+          digest = hashlib.sha256(zipfile.ZipFile(apk).read("classes.dex")).hexdigest()
+          assert re.fullmatch(r"[0-9a-f]{64}", digest) and set(digest) != {"0"}, "refusing placeholder DEX hash"
+          p = pathlib.Path("app/build.gradle.kts")
+          s = p.read_text()
+          old = '"0000000000000000000000000000000000000000000000000000000000000000"'
+          if s.count(old) != 1:
+              raise SystemExit("DEX_SHA256 placeholder missing or ambiguous in app/build.gradle.kts")
+          p.write_text(s.replace(old, '"%s"' % digest))
+          print("DEX_SHA256 patched: %s..." % digest[:16])
+          PY
+          # Rebuild so the shipped APK carries a non-zero attestation, then
+          # re-stage the unsigned artifact the downstream steps sign.
+          chmod +x ./gradlew
+          bash tools/run_gradle_with_retry.sh ./gradlew assembleRelease --no-daemon --stacktrace
+          APK=$(find app/build/outputs/apk/release -type f -name '*.apk' | head -n 1)
+          test -s "$APK"
+          cp "$APK" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+          # The rebuilt DEX must not contain the placeholder literal: if it
+          # does, the patch did not take effect and the build must stop.
+          python3 - <<'PY'
+          import sys, zipfile
+          dex = zipfile.ZipFile("validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk").read("classes.dex")
+          if b"0" * 64 in dex:
+              raise SystemExit("ERROR: placeholder DEX_SHA256 still present in rebuilt classes.dex")
+          print("PASS: rebuilt DEX carries non-zero DEX_SHA256 attestation")
+          PY
 
       - name: Sign baseline for XOP
         env:
@@ -163,7 +224,7 @@ jobs:
           test -n "$KSPASS"
           export KSPASS KEYPASS
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass env:KSPASS --key-pass env:KEYPASS --out "$RUNNER_TEMP/alvsia-xop-input.apk" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0_unsigned.apk
+          "$APKSIGNER" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass env:KSPASS --key-pass env:KEYPASS --out "$RUNNER_TEMP/alvsia-xop-input.apk" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
           "$APKSIGNER" verify --verbose --print-certs "$RUNNER_TEMP/alvsia-xop-input.apk"
 
       - name: Build XopProtector and pack candidate
@@ -249,18 +310,25 @@ jobs:
           INPUT="$RUNNER_TEMP/alvsia-xop-candidate.apk"
           if [ ! -s "$INPUT" ]; then INPUT="$RUNNER_TEMP/xopprotector.apk"; fi
           test -s "$INPUT"
-          "$APKSIGNER" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass env:KSPASS --key-pass env:KEYPASS --out validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk "$INPUT"
-          "$APKSIGNER" verify --verbose --print-certs validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk
-          python3 tools/audit_release_apk.py validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk
-          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk
+          "$APKSIGNER" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass env:KSPASS --key-pass env:KEYPASS --out validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk "$INPUT"
+          "$APKSIGNER" verify --verbose --print-certs validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
+          python3 tools/audit_release_apk.py validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
+          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
+
+      - name: P0 release gate (versionCode, signer, VMP)
+        env:
+          ALVSIA_EXPECTED_SIGNER_SHA256: ${{ vars.ALVSIA_EXPECTED_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          python3 tools/p0_release_gate.py validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
 
       - name: Upload final APK and audit
         uses: actions/upload-artifact@v4
         with:
-          name: ALVSIA_SMART_PREMIUM_6.0.0-final-xop-signed
+          name: ALVSIA_SMART_PREMIUM_6.0.4-final-xop-signed
           path: |
-            validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0_unsigned.apk
-            validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk
+            validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+            validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
             release_security_audit.txt
           if-no-files-found: error
 
