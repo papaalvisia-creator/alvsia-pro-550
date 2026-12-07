@@ -75,6 +75,16 @@ if any(flag not in codemagic for flag in ("--profile industry", "--protect-so", 
     raise SystemExit("FAIL: CodeMagic Xop security options are incomplete")
 if any(flag not in final_workflow for flag in ("--profile industry", "--protect-so", "--detect-proxy", "--so-decrypt-mode lazy")):
     raise SystemExit("FAIL: GitHub Xop security options are incomplete")
+# NOTE (Phase 8b, VMP regression): --profile industry alone hollows nothing on
+# XopProtector 0.7.x (encrypt-first default) and the auto True-VMP token rules
+# match no R8-obfuscated app class, so the 6.0.4 pack shipped an empty
+# code.bin with vmp_lru=32. The workflow must keep the app-package hollow /
+# True-VMP prefixes and the in-workflow PackerMain vmp_lru patch, or the P0
+# gate will fail again at vmp_lru/code.bin.
+if any(flag not in final_workflow for flag in ("--hollow-prefix Lcom/alvsia/pro/", "--true-vmp-prefix Lcom/alvsia/pro/sec/", "--true-vmp-prefix Lcom/alvsia/pro/panel/")):
+    raise SystemExit("FAIL: GitHub Xop VMP prefixes are missing (empty code.bin regression)")
+if "ALVSIA-VMP-8B" not in final_workflow or "vmpLruTotal" not in final_workflow:
+    raise SystemExit("FAIL: GitHub Xop vmp_lru packer patch is missing (vmp_lru stays 32)")
 if "--profile industry" not in codemagic or "--protect-so" not in codemagic:
     raise SystemExit("FAIL: expected XopProtector profile/SO protection is not configured")
 

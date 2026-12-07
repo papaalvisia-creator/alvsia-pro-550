@@ -294,13 +294,69 @@ jobs:
           if s.count(marker)!=1: raise SystemExit("unexpected Xop native Gradle layout")
           p.write_text(s.replace(marker, marker+'\n    ndkVersion = "27.0.12077973"',1))
           PY
+          # ALVSIA-VMP-8B: upstream 0.7.x hardcodes vmp_lru=32 (the VMP-off
+          # default) in config.json — no CLI flag changes it. Restore the v103
+          # value (256) whenever this pack actually hollowed/VMP'd methods
+          # into code.bin; keep 32 when code.bin is empty so a VMP-off pack
+          # can never masquerade as VMP-on. Same in-workflow patch pattern as
+          # the AssetsEncryptor patch above; fails closed on layout drift.
+          python3 - "$XOP/packer/src/main/java/com/yqsh/protector/packer/PackerMain.java" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          anchor_cfg = '            String configPayload = String.format(Locale.US,\n'
+          inject = ('            // ALVSIA-VMP-8B: vmp_lru restores the v103 value (256) when\n'
+                    '            // this pack hollowed or VMP-compiled methods into code.bin;\n'
+                    '            // 32 stays the VMP-off value for an empty code.bin.\n'
+                    '            int vmpLruTotal = 0;\n'
+                    '            for (java.util.List<InsnRecord> vmpLruRecs : all.values()) {\n'
+                    '                vmpLruTotal += vmpLruRecs.size();\n'
+                    '            }\n'
+                    '            int vmpLru = vmpLruTotal > 0 ? 256 : 32;\n')
+          if s.count(anchor_cfg) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (configPayload anchor); refusing blind patch")
+          s = s.replace(anchor_cfg, inject + anchor_cfg, 1)
+          anchor_arg = '                    32,\n'
+          if s.count(anchor_arg) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (vmp_lru arg anchor); refusing blind patch")
+          s = s.replace(anchor_arg, '                    vmpLru,\n', 1)
+          anchor_log = '                    + " vmp_lru=32"\n'
+          if s.count(anchor_log) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (vmp_lru log anchor); refusing blind patch")
+          s = s.replace(anchor_log, '                    + " vmp_lru=" + vmpLru\n', 1)
+          p.write_text(s)
+          print("PASS: Xop PackerMain patched for ALVSIA VMP LRU (256 when code.bin non-empty)")
+          PY
           chmod +x "$XOP/gradlew"
           (cd "$XOP" && bash "$GITHUB_WORKSPACE/tools/run_gradle_with_retry.sh" ./gradlew --no-daemon :packer:jar exportShellFiles)
           PACKER=$(find "$XOP/packer/build/libs" -maxdepth 1 -type f -name 'protector-packer-*.jar' ! -name '*-sources.jar' | head -n 1)
           test -s "$PACKER"
           # Xop PAS1 asset encryption is enabled; Chaquopy app.imy and engine licenses are excluded by the patched packer.
-          java -jar "$PACKER" "$RUNNER_TEMP/alvsia-xop-input.apk" -o "$RUNNER_TEMP/alvsia-xop-candidate.apk" --shell-dir "$XOP/executable/shell-files" --profile industry --protect-so --encrypt-assets --detect-proxy --so-decrypt-mode lazy
+          # ALVSIA-VMP-8B: --profile industry alone hollows nothing on upstream
+          # 0.7.x (encrypt-first default) and the auto True-VMP token rules
+          # match no R8-obfuscated app class, so code.bin came out empty.
+          # Hollow the whole app package (the 0.6.4 default that produced
+          # v103's 4,030,221-byte code.bin; Android components are still
+          # skipped by the packer itself) and True-VMP the component-free
+          # security core (sec, panel) per the upstream industry-profile doc.
+          java -jar "$PACKER" "$RUNNER_TEMP/alvsia-xop-input.apk" -o "$RUNNER_TEMP/alvsia-xop-candidate.apk" --shell-dir "$XOP/executable/shell-files" --profile industry --protect-so --encrypt-assets --detect-proxy --so-decrypt-mode lazy --hollow-prefix Lcom/alvsia/pro/ --true-vmp-prefix Lcom/alvsia/pro/sec/ --true-vmp-prefix Lcom/alvsia/pro/panel/
           test -s "$RUNNER_TEMP/alvsia-xop-candidate.apk"
+          # ALVSIA-VMP-8B: fail fast if the pack produced a VMP-off candidate.
+          # The P0 gate stays the authoritative check on the final signed APK;
+          # this only surfaces the failure at the pack step instead of step 17.
+          python3 - "$RUNNER_TEMP/alvsia-xop-candidate.apk" <<'PY'
+          import json, sys, zipfile
+          path = sys.argv[1]
+          with zipfile.ZipFile(path) as z:
+              cfg = json.loads(z.read("assets/protector/config.json"))
+              size = z.getinfo("assets/protector/code.bin").file_size
+          print("pack vmp_lru=%s code.bin=%d byte" % (cfg.get("vmp_lru"), size))
+          if cfg.get("vmp_lru") == 32 or size < 1_000_000:
+              raise SystemExit("ERROR: XOP pack produced VMP-off candidate "
+                               "(vmp_lru=%s, code.bin=%d byte); refusing to sign"
+                               % (cfg.get("vmp_lru"), size))
+          print("PACK VMP CHECK: PASS")
+          PY
           python3 tools/prepare_xop_final.py "$RUNNER_TEMP/alvsia-xop-input.apk" "$RUNNER_TEMP/alvsia-xop-candidate.apk"
 
       - name: Sign final XOP APK and verify
