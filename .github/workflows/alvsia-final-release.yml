@@ -190,13 +190,28 @@ jobs:
           test -s "$APK"
           cp "$APK" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
           sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
-          # The rebuilt DEX must not contain the placeholder literal: if it
-          # does, the patch did not take effect and the build must stop.
+          # The rebuilt DEX must carry the patched attestation: if it does
+          # not, the patch did not take effect and the build must stop.
+          # NOTE (Phase 8): do NOT scan the whole DEX for 64 zeros. One
+          # 64-zero run legitimately remains in classes.dex by design:
+          # DexGuardian.kt compares BuildConfig.DEX_SHA256 against the
+          # 64-zero literal (debug placeholder guard), so that string
+          # constant is compiled into the DEX. Before the patch there are
+          # 2 runs (placeholder field + guard); after the patch exactly 1
+          # (guard only). Verify the patched digest is present instead.
           python3 - <<'PY'
-          import sys, zipfile
+          import pathlib, re, sys, zipfile
+          gradle = pathlib.Path("app/build.gradle.kts").read_text()
+          line = next(ln for ln in gradle.splitlines()
+                      if "buildConfigField" in ln and "DEX_SHA256" in ln)
+          digest = re.search(r"[0-9a-f]{64}", line).group(0)
+          if set(digest) == {"0"}:
+              raise SystemExit("ERROR: DEX_SHA256 still the placeholder in app/build.gradle.kts")
           dex = zipfile.ZipFile("validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk").read("classes.dex")
-          if b"0" * 64 in dex:
-              raise SystemExit("ERROR: placeholder DEX_SHA256 still present in rebuilt classes.dex")
+          if digest.encode() not in dex:
+              raise SystemExit("ERROR: patched DEX_SHA256 digest not present in rebuilt classes.dex")
+          if dex.count(b"0" * 64) != 1:
+              raise SystemExit("ERROR: unexpected 64-zero runs in rebuilt classes.dex (expected exactly 1: DexGuardian placeholder guard)")
           print("PASS: rebuilt DEX carries non-zero DEX_SHA256 attestation")
           PY
 
