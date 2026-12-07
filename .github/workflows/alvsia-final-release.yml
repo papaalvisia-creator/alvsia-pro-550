@@ -332,18 +332,72 @@ jobs:
           PACKER=$(find "$XOP/packer/build/libs" -maxdepth 1 -type f -name 'protector-packer-*.jar' ! -name '*-sources.jar' | head -n 1)
           test -s "$PACKER"
           # Xop PAS1 asset encryption is enabled; Chaquopy app.imy and engine licenses are excluded by the patched packer.
-          # ALVSIA-VMP-8B: --profile industry alone hollows nothing on upstream
-          # 0.7.x (encrypt-first default) and the auto True-VMP token rules
-          # match no R8-obfuscated app class, so code.bin came out empty.
-          # Hollow the whole app package (the 0.6.4 default that produced
-          # v103's 4,030,221-byte code.bin; Android components are still
-          # skipped by the packer itself) and True-VMP the component-free
-          # security core (sec, panel) per the upstream industry-profile doc.
-          java -jar "$PACKER" "$RUNNER_TEMP/alvsia-xop-input.apk" -o "$RUNNER_TEMP/alvsia-xop-candidate.apk" --shell-dir "$XOP/executable/shell-files" --profile industry --protect-so --encrypt-assets --detect-proxy --so-decrypt-mode lazy --hollow-prefix Lcom/alvsia/pro/ --true-vmp-prefix Lcom/alvsia/pro/sec/ --true-vmp-prefix Lcom/alvsia/pro/panel/
+          # ALVSIA-VMP-8C (coverage): round 4 (head b0f4a032) hollowed only
+          # the app package -- 194 methods, code.bin 94,958 byte -- because
+          # --profile industry hollows nothing by itself and the allowlist
+          # was Lcom/alvsia/pro/ only. App source is small (~360 fun decls
+          # across tool/sec/panel/ui/media/asset/root) and CANNOT reach the
+          # 1 MB P0 floor on its own: the missing ~905 KB must come from
+          # libraries already inside classes.dex. v103's 4,030,221-byte
+          # code.bin is recorded only as a number (tools/p0_release_gate.py);
+          # no v103 packer flags survive in git history, so it cannot be
+          # reproduced from app code alone -- it necessarily included
+          # library methods (and/or a non-minified DEX).
+          #
+          # Round 5 scope (allowlist extension, profile stays industry):
+          # --hollow-prefix is an allowlist (ProtectPolicy.shouldHollow):
+          #   * matches are hollowed except Android components (profile !=
+          #     MAX), the protector shell (Lcom/yqsh/protector/), R and
+          #     BuildConfig; <init>/<clinit> are never hollowed (extractOne).
+          #   * NOTE: adding --profile aggressive would NOT widen this --
+          #     with an allowlist present the profile only controls the
+          #     component skip. Aggressive without allowlist hollows only
+          #     app + Chaquopy + unluac (kotlin/okhttp/androidx are all in
+          #     its COMMON_SDK_SKIP) and would still fall short of 1 MB.
+          #   * --true-vmp-prefix is a plain prefix match with NO skip
+          #     lists (not even components); PVM2 admission failures fall
+          #     back to hollow ONLY when the same prefix is also a
+          #     hollow-prefix, so every true-vmp-prefix below is paired.
+          # New prefixes and why (post-R8 estimates, see NOTE_COVERAGE.md):
+          #   Lokhttp3/ + Lokio/        OkHttp 4.12 + Okio, ~700-1,400
+          #     methods -> ~165-330 KB hollow; true-VMP where PVM2 admits.
+          #   Lcom/chaquo/python/      Chaquopy Java runtime, ~200-600
+          #     methods -> ~50-140 KB hollow. Hollow ONLY (no true-VMP):
+          #     it is the JNI bridge libchaquopy_java.so calls into, and
+          #     PVM2 on that hot path is the riskiest true-VMP target.
+          #     Chaquopy is NOT in the packer's COMMON_SDK_SKIP, so
+          #     --profile aggressive would hollow it too -- no packer-side
+          #     Chaquopy exclusion exists for DEX (only assets/chaquopy
+          #     and the chaquopy .so files are excluded elsewhere).
+          #   Lunluac/                 unluac_pro.jar, 155 classes verified
+          #     in-repo, ~600-1,200 methods -> ~140-285 KB hollow.
+          #   NOT added this round: Lkotlin/ + Lkotlinx/ (stdlib +
+          #     coroutines, ~565 KB-1.16 MB hollow) and Landroidx/ (Compose,
+          #     ~1.2-2.4 MB hollow) -- both are escalation levers if this
+          #     round still lands under 1 MB; see NOTE_COVERAGE.md.
+          # Guard below is UNCHANGED: vmp_lru must be 256 and code.bin
+          # >= 1,000,000 byte. The vmp_lru=256 PackerMain patch above is
+          # also unchanged.
+          java -jar "$PACKER" "$RUNNER_TEMP/alvsia-xop-input.apk" -o "$RUNNER_TEMP/alvsia-xop-candidate.apk" --shell-dir "$XOP/executable/shell-files" --profile industry --protect-so --encrypt-assets --detect-proxy --so-decrypt-mode lazy \
+            --hollow-prefix Lcom/alvsia/pro/ \
+            --hollow-prefix Lokhttp3/ \
+            --hollow-prefix Lokio/ \
+            --hollow-prefix Lcom/chaquo/python/ \
+            --hollow-prefix Lunluac/ \
+            --true-vmp-prefix Lcom/alvsia/pro/sec/ \
+            --true-vmp-prefix Lcom/alvsia/pro/panel/ \
+            --true-vmp-prefix Lokhttp3/ \
+            --true-vmp-prefix Lunluac/
           test -s "$RUNNER_TEMP/alvsia-xop-candidate.apk"
           # ALVSIA-VMP-8B: fail fast if the pack produced a VMP-off candidate.
           # The P0 gate stays the authoritative check on the final signed APK;
           # this only surfaces the failure at the pack step instead of step 17.
+          # ALVSIA-VMP-8C: threshold UNCHANGED (vmp_lru=256, code.bin >=
+          # 1,000,000 byte). If this round fails, read the pack log lines
+          # "Hollowed classes.dex methods=", "PVM2 admission:" and
+          # "PVM2 skip reasons:" before changing scope -- they show exactly
+          # how many methods each prefix contributed and why PVM2 rejected
+          # the rest (too_many_regs / try_catch / unsupported_opcode).
           python3 - "$RUNNER_TEMP/alvsia-xop-candidate.apk" <<'PY'
           import json, sys, zipfile
           path = sys.argv[1]
