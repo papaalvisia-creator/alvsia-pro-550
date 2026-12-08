@@ -10,6 +10,13 @@ import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from protector_config_crypto import (
+    CONFIG_MAGIC,
+    cert_sha256_hex_from_apk,
+    open_config,
+)
+
 EXPECTED_SEALED = {
     "alvsia_bridge.alv",
     "alvsia_bridge_impl.alv",
@@ -135,13 +142,43 @@ def _manifest_declares_permission(data: bytes, permission: str) -> bool:
     return False
 
 
-def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report: list[str]) -> None:
+def _resolve_config_cert(apk: Path) -> str | None:
+    """Signing-cert hex for the sealed config key: explicit env var first,
+    else the first signer's certificate of the APK under audit. Returns None
+    when neither is available (caller fails closed)."""
+    env_cert = os.environ.get("ALVSIA_EXPECTED_SIGNER_SHA256", "").strip().lower()
+    if len(env_cert) == 64 and all(ch in "0123456789abcdef" for ch in env_cert):
+        return env_cert
+    try:
+        return cert_sha256_hex_from_apk(str(apk))
+    except ValueError:
+        return None
+
+
+def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report: list[str],
+                      cert_hex: str | None = None) -> None:
     """Validate Xop settings only after packaging; baseline absence is informational."""
     if config_bytes is None:
         if required:
             check(False, "Xop protector config packaged")
         else:
             report.append("INFO Xop protector config deferred to final XOP packaging")
+        return
+
+    # ALVSIA-CFG-11: the protector config ships sealed (ALVCFG1 envelope).
+    # Plaintext JSON in a packaged build means the seal step did not run.
+    if config_bytes[: len(CONFIG_MAGIC)] == CONFIG_MAGIC:
+        cert = cert_hex or os.environ.get("ALVSIA_EXPECTED_SIGNER_SHA256", "").strip().lower()
+        if not cert or len(cert) != 64:
+            check(False, "Xop protector config sealed but signing certificate is unknown; cannot verify")
+            return
+        try:
+            config_bytes = open_config(config_bytes, cert)
+        except Exception:
+            check(False, "Xop protector config sealed envelope failed authentication")
+            return
+    else:
+        check(False, "Xop protector config is still plaintext JSON (must be sealed)")
         return
 
     try:
@@ -187,7 +224,8 @@ def main() -> int:
             names = set(outer.namelist())
             xop_config_name = "assets/protector/config.json"
             config_bytes = outer.read(xop_config_name) if xop_config_name in names else None
-            _audit_xop_config(config_bytes, REQUIRE_XOP_PROVENANCE, check, report)
+            _audit_xop_config(config_bytes, REQUIRE_XOP_PROVENANCE, check, report,
+                              _resolve_config_cert(apk))
             version_metadata = sorted(
                 n for n in names
                 if n.startswith("META-INF/") and n.lower().endswith(".version")

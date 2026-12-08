@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """P0 pre-release gate for ALVSIA Smart Premium (CI).
 
-Stdlib only (runnable in CI and in Termux, like cek_build.py).
+Stdlib only (runnable in CI and in Termux, like cek_build.py), except for
+the sealed protector config, which needs ``cryptography`` (already a CI
+dependency: the seal step pip-installs it before this gate runs).
 Reads the FINAL signed APK and fails (exit 1) on any P0 regression:
   * versionCode < 104
-  * assets/protector/config.json missing, not JSON, or its
+  * assets/protector/config.json missing, still plaintext JSON (the
+    ALVSIA-CFG-11 seal step did not run), unopenable, or its
     app_sign_sha256 != ALVSIA_EXPECTED_SIGNER_SHA256
   * vmp_lru missing or == 32 (VMP off)
   * assets/protector/code.bin missing, <= 4 bytes (cek_build floor), or
@@ -29,6 +32,9 @@ import re
 import struct
 import sys
 import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from protector_config_crypto import CONFIG_MAGIC, open_config
 
 MIN_VERSION_CODE = 104
 DEFAULT_CODE_BIN_MIN_BYTES = 1_000_000
@@ -125,11 +131,26 @@ def main():
     if cfg_name not in names:
         fails.append("P0 assets/protector/config.json missing from final APK (XOP packaging incomplete?)")
     else:
-        try:
-            cfg = json.loads(z.read(cfg_name))
-        except ValueError:
-            fails.append("P0 protector config.json is not parseable JSON; signer/VMP cannot be verified")
-            cfg = None
+        cfg = None
+        raw = z.read(cfg_name)
+        # ALVSIA-CFG-11: the protector config ships sealed (ALVCFG1
+        # envelope, AES-128-GCM, cert/package-bound key). Plaintext JSON in
+        # a final build means the seal step did not run: fail the gate
+        # instead of silently passing an unsealed config. Thresholds are
+        # unchanged: signer must equal the expected release identity,
+        # vmp_lru must not be 32.
+        if raw[: len(CONFIG_MAGIC)] == CONFIG_MAGIC:
+            try:
+                plain = open_config(raw, expected_signer)
+            except Exception as exc:
+                fails.append("P0 protector config.json sealed envelope cannot be opened (%s)" % exc)
+            else:
+                try:
+                    cfg = json.loads(plain)
+                except ValueError:
+                    fails.append("P0 protector config.json is not parseable JSON after opening the sealed envelope")
+        else:
+            fails.append("P0 protector config.json is still plaintext JSON (seal step did not run?)")
         if isinstance(cfg, dict):
             signer = cfg.get("app_sign_sha256", "")
             print("signer      : %s" % str(signer)[:16])

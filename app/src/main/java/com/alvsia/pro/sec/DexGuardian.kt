@@ -187,14 +187,24 @@ object DexGuardian {
                         }
                         offset == 4 && magic.contentEquals(byteArrayOf(0x50, 0x44, 0x58, 0x31))
                     }
+                    // ALVSIA-CFG-11: the protector config ships sealed
+                    // (ALVCFG1 envelope, AES-128-GCM, cert/package-bound
+                    // key). Open it first; the plaintext probe below then
+                    // runs on the decrypted JSON exactly as before. A sealed
+                    // config that fails authentication is a hard invalid
+                    // payload (the native shell already fails closed on the
+                    // same condition at load time). Plaintext configs (old
+                    // packs) still probe as before.
                     val configOk = if (configEntry!!.size in 1L..262144L) {
-                        zf.getInputStream(configEntry!!).use { input ->
-                            val config = input.readBytes().toString(Charsets.UTF_8)
+                        val raw = zf.getInputStream(configEntry!!).use { it.readBytes() }
+                        val config = ProtectorConfigCrypto.open(
+                            raw, ProtectorConfigCrypto.signingCertSha256(ctx), ctx.packageName
+                        )
+                        config != null &&
                             config.contains("\"dex_hmac\":\"") &&
-                                config.contains("\"code_hmac\":\"") &&
-                                config.contains("\"bitcode_hmac\":") &&
-                                config.contains("\"_hmac\":\"")
-                        }
+                            config.contains("\"code_hmac\":\"") &&
+                            config.contains("\"bitcode_hmac\":") &&
+                            config.contains("\"_hmac\":\"")
                     } else {
                         false
                     }

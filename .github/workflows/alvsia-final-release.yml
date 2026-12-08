@@ -85,8 +85,10 @@ jobs:
           fi
           command -v luac5.3
           python3 tools/security_release_check.py
+          python3 -m pip install --disable-pip-version-check cryptography
           python3 tests/test_release_pipeline_consistency.py
           python3 tests/test_release_apk_audit_policy.py
+          python3 tests/test_protector_config_crypto.py
           python3 -m unittest tests.test_security_wiring tests.test_security_fabric
           python3 -m pip install --disable-pip-version-check pycryptodome pytest && python3 -m pytest -q tests/test_tool_dispatch.py
           python3 -m unittest tests.test_live_workspace_and_file_limits
@@ -340,6 +342,184 @@ jobs:
           p.write_text(s)
           print("PASS: Xop PackerMain patched for ALVSIA VMP LRU (256 when code.bin non-empty)")
           PY
+          # ALVSIA-CFG-11: seal the protector config (P1: config protector
+          # masih teks polos). PackerMain writes config.json as plaintext
+          # JSON; write the ALVCFG1 envelope instead (AES-128-GCM,
+          # cert/package-bound key). The native shell, DexGuardian and the
+          # CI gate open it with the same derivation. Same in-workflow patch
+          # pattern as the vmp_lru fix above; fails closed on layout drift.
+          python3 - "$XOP/packer/src/main/java/com/yqsh/protector/packer/PackerMain.java" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          # 1. Seal the config write.
+          anchor_write = (
+              '            String hmac = computeHmacHex(configPayload, hmacKey);\n'
+              '            String config = configPayload + ",\\"_hmac\\":\\"" + hmac + "\\"}\\n";\n'
+              '            Files.writeString(new File(assetsProtector, "config.json").toPath(), config,\n'
+              '                    StandardCharsets.UTF_8);\n'
+          )
+          replacement_write = (
+              '            String hmac = computeHmacHex(configPayload, hmacKey);\n'
+              '            String config = configPayload + ",\\"_hmac\\":\\"" + hmac + "\\"}\\n";\n'
+              '            // ALVSIA-CFG-11: seal the protector config (P1: config protector\n'
+              '            // masih teks polos). Envelope: ALVCFG1 magic + AES-128-GCM\n'
+              '            // (nonce||ct||tag) with the cert/package-bound key from\n'
+              '            // sealProtectorConfig(). The shell + DexGuardian + CI gate open\n'
+              '            // it with the same derivation; the plaintext JSON never reaches\n'
+              '            // the APK. The _hmac inside still covers the plaintext payload.\n'
+              '            Files.write(new File(assetsProtector, "config.json").toPath(),\n'
+              '                    sealProtectorConfig(config, appSignSha256, packageName));\n'
+          )
+          if s.count(anchor_write) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (config write anchor); refusing blind patch")
+          s = s.replace(anchor_write, replacement_write, 1)
+          # 2. Add the seal helpers before computeHmacHex.
+          anchor_helper = (
+              '    /** Compute HMAC-SHA256 hex string for config.json integrity protection.\n'
+          )
+          replacement_helper = (
+              '    /** ALVSIA-CFG-11: sealed protector-config envelope magic (8 bytes). */\n'
+              '    private static final byte[] ALVSIA_CFG_MAGIC =\n'
+              "            new byte[]{'A', 'L', 'V', 'C', 'F', 'G', '1', 0};\n"
+              '    /** ALVSIA-CFG-11: KDF domain for the cert/package-bound config key. */\n'
+              '    private static final String ALVSIA_CFG_DOMAIN = "ALV-CFG-v1";\n'
+              '\n'
+              '    /**\n'
+              '     * ALVSIA-CFG-11: derive the 16-byte AES-128-GCM config key as\n'
+              '     * SHA-256("ALV-CFG-v1" || cert_sha256_bytes || package_utf8)[0:16].\n'
+              '     * The key is bound to the release signing certificate + package name,\n'
+              '     * so it is derivable by every legitimate reader (packer, native shell,\n'
+              '     * DexGuardian, CI gate) with no new secret to distribute. It is\n'
+              '     * obfuscation-grade by design: anyone holding the APK can derive it\n'
+              '     * from the public certificate. Tamper evidence still comes from the\n'
+              '     * K_master-derived _hmac, which this envelope does not touch.\n'
+              '     * Must match native engine.cpp, ProtectorConfigCrypto.kt and\n'
+              '     * tools/protector_config_crypto.py byte for byte.\n'
+              '     */\n'
+              '    private static byte[] alvsiaConfigKey(String appSignSha256Hex, String packageName)\n'
+              '            throws Exception {\n'
+              '        MessageDigest md = MessageDigest.getInstance("SHA-256");\n'
+              '        md.update(ALVSIA_CFG_DOMAIN.getBytes(StandardCharsets.UTF_8));\n'
+              '        md.update(KeyLadder.fromHex(appSignSha256Hex));\n'
+              '        md.update(packageName.getBytes(StandardCharsets.UTF_8));\n'
+              '        byte[] digest = md.digest();\n'
+              '        byte[] key = new byte[CryptoUtils.AES_KEY_LEN];\n'
+              '        System.arraycopy(digest, 0, key, 0, key.length);\n'
+              '        Arrays.fill(digest, (byte) 0);\n'
+              '        return key;\n'
+              '    }\n'
+              '\n'
+              '    /** ALVSIA-CFG-11: seal plaintext config JSON as MAGIC || AES-128-GCM(nonce||ct||tag). */\n'
+              '    private static byte[] sealProtectorConfig(String configJson, String appSignSha256Hex,\n'
+              '            String packageName) throws Exception {\n'
+              '        byte[] plain = configJson.getBytes(StandardCharsets.UTF_8);\n'
+              '        byte[] sealed = CryptoUtils.aesGcmEncrypt(\n'
+              '                alvsiaConfigKey(appSignSha256Hex, packageName), plain);\n'
+              '        byte[] out = new byte[ALVSIA_CFG_MAGIC.length + sealed.length];\n'
+              '        System.arraycopy(ALVSIA_CFG_MAGIC, 0, out, 0, ALVSIA_CFG_MAGIC.length);\n'
+              '        System.arraycopy(sealed, 0, out, ALVSIA_CFG_MAGIC.length, sealed.length);\n'
+              '        return out;\n'
+              '    }\n'
+              '\n'
+              '    /** Compute HMAC-SHA256 hex string for config.json integrity protection.\n'
+          )
+          if s.count(anchor_helper) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (computeHmacHex anchor); refusing blind patch")
+          s = s.replace(anchor_helper, replacement_helper, 1)
+          p.write_text(s)
+          print("PASS: Xop PackerMain patched for ALVSIA sealed protector config (ALVCFG1)")
+          PY
+          # ALVSIA-CFG-11: open the sealed config envelope in the native shell.
+          # engine.cpp reads config.json as JSON; alvsia_config_open() decrypts
+          # the ALVCFG1 envelope first (plaintext passes through unchanged),
+          # failing closed on authentication failure. Same patch pattern;
+          # fails closed on layout drift.
+          python3 - "$XOP/native/src/main/cpp/runtime/engine.cpp" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          # 1. Include the AES-GCM API.
+          anchor_inc = '#include "crypto/apk_sign.h"\n'
+          if s.count(anchor_inc) != 1:
+              raise SystemExit("unexpected Xop engine.cpp layout (include anchor); refusing blind patch")
+          s = s.replace(anchor_inc, anchor_inc + '#include "crypto/aes.h"\n', 1)
+          # 2. Add the envelope opener before parse_config_json.
+          anchor_fn = 'static void parse_config_json(const std::string& json_text) {\n'
+          helper = (
+              '/** ALVSIA-CFG-11: sealed protector-config envelope.\n'
+              ' * config.json may ship as MAGIC(8) || nonce(12) || ciphertext || tag(16)\n'
+              ' * (AES-128-GCM, key = SHA-256("ALV-CFG-v1" || cert_sha256 || package)[0:16]).\n'
+              ' * Plaintext JSON configs pass through unchanged (old packs). A sealed\n'
+              ' * envelope that fails authentication returns false: the caller fails\n'
+              ' * closed and never parses ciphertext as JSON. The _hmac check inside\n'
+              ' * parse_config_json() still runs on the plaintext and is unchanged.\n'
+              ' * Must match PackerMain.sealProtectorConfig(), ProtectorConfigCrypto.kt\n'
+              ' * and tools/protector_config_crypto.py byte for byte. */\n'
+              'static const uint8_t kAlvsiaCfgMagic[8] = {\'A\', \'L\', \'V\', \'C\', \'F\', \'G\', \'1\', 0};\n'
+              'static bool alvsia_config_open(std::string* bytes, const uint8_t cert[32],\n'
+              '                               const std::string& package) {\n'
+              '    if (bytes->size() < sizeof(kAlvsiaCfgMagic)\n'
+              '            || memcmp(bytes->data(), kAlvsiaCfgMagic, sizeof(kAlvsiaCfgMagic)) != 0) {\n'
+              '        return true;  // Not sealed: plaintext JSON path, leave bytes untouched.\n'
+              '    }\n'
+              '    const size_t enc_len = bytes->size() - sizeof(kAlvsiaCfgMagic);\n'
+              '    if (enc_len < protector::crypto::GCM_NONCE_LEN + protector::crypto::GCM_TAG_LEN + 1) {\n'
+              '        PLOGE("config.json sealed envelope too short");\n'
+              '        return false;\n'
+              '    }\n'
+              '    static const char kDomain[] = "ALV-CFG-v1";\n'
+              '    uint8_t digest[32];\n'
+              '    {\n'
+              '        protector::crypto::sha256_ctx ctx;\n'
+              '        protector::crypto::sha256_init(&ctx);\n'
+              '        protector::crypto::sha256_update(&ctx, kDomain, sizeof(kDomain) - 1);\n'
+              '        protector::crypto::sha256_update(&ctx, cert, 32);\n'
+              '        protector::crypto::sha256_update(&ctx, package.data(), package.size());\n'
+              '        protector::crypto::sha256_final(&ctx, digest);\n'
+              '    }\n'
+              '    uint8_t key[16];\n'
+              '    memcpy(key, digest, sizeof(key));\n'
+              '    memset(digest, 0, sizeof(digest));\n'
+              '    const size_t plain_len = enc_len - protector::crypto::GCM_NONCE_LEN\n'
+              '            - protector::crypto::GCM_TAG_LEN;\n'
+              '    std::string plain(plain_len, char(0));\n'
+              '    const uint8_t* enc = reinterpret_cast<const uint8_t*>(bytes->data())\n'
+              '            + sizeof(kAlvsiaCfgMagic);\n'
+              '    bool ok = protector::crypto::aes128_gcm_decrypt(\n'
+              '            key, enc, enc_len,\n'
+              '            reinterpret_cast<uint8_t*>(&plain[0]), plain_len);\n'
+              '    memset(key, 0, sizeof(key));\n'
+              '    if (!ok) {\n'
+              '        PLOGE("config.json sealed envelope authentication failed");\n'
+              '        return false;\n'
+              '    }\n'
+              '    *bytes = plain;\n'
+              '    return true;\n'
+              '}\n'
+              '\n'
+              'static void parse_config_json(const std::string& json_text) {\n'
+          )
+          if s.count(anchor_fn) != 1:
+              raise SystemExit("unexpected Xop engine.cpp layout (parse_config_json anchor); refusing blind patch")
+          s = s.replace(anchor_fn, helper, 1)
+          # 3. Open the envelope at the call site.
+          anchor_call = '    parse_config_json(read_file(config_path));\n'
+          replacement_call = (
+              '    std::string config_bytes = read_file(config_path);\n'
+              '    if (!alvsia_config_open(&config_bytes, cert, state.app_package)) {\n'
+              '        PLOGE("config.json sealed envelope could not be opened");\n'
+              '        protector::risk::crash_exit();\n'
+              '        return;\n'
+              '    }\n'
+              '    parse_config_json(config_bytes);\n'
+          )
+          if s.count(anchor_call) != 1:
+              raise SystemExit("unexpected Xop engine.cpp layout (config load anchor); refusing blind patch")
+          s = s.replace(anchor_call, replacement_call, 1)
+          p.write_text(s)
+          print("PASS: Xop native shell patched for ALVSIA sealed protector config (ALVCFG1)")
+          PY
           chmod +x "$XOP/gradlew"
           (cd "$XOP" && bash "$GITHUB_WORKSPACE/tools/run_gradle_with_retry.sh" ./gradlew --no-daemon :packer:jar exportShellFiles)
           PACKER=$(find "$XOP/packer/build/libs" -maxdepth 1 -type f -name 'protector-packer-*.jar' ! -name '*-sources.jar' | head -n 1)
@@ -411,11 +591,17 @@ jobs:
           # "PVM2 skip reasons:" before changing scope -- they show exactly
           # how many methods each prefix contributed and why PVM2 rejected
           # the rest (too_many_regs / try_catch / unsupported_opcode).
-          python3 - "$RUNNER_TEMP/alvsia-xop-candidate.apk" <<'PY'
+          python3 - "$RUNNER_TEMP/alvsia-xop-candidate.apk" "$RUNNER_TEMP/alvsia-xop-input.apk" <<'PY'
           import json, sys, zipfile
-          path = sys.argv[1]
-          with zipfile.ZipFile(path) as z:
-              cfg = json.loads(z.read("assets/protector/config.json"))
+          sys.path.insert(0, "tools")
+          from protector_config_crypto import cert_sha256_hex_from_apk, open_config
+          candidate, input_apk = sys.argv[1], sys.argv[2]
+          # ALVSIA-CFG-11: the config ships sealed; open it with the key
+          # derived from the packer input APK's signing certificate (the
+          # candidate itself is unsigned at this point).
+          cert = cert_sha256_hex_from_apk(input_apk)
+          with zipfile.ZipFile(candidate) as z:
+              cfg = json.loads(open_config(z.read("assets/protector/config.json"), cert))
               size = z.getinfo("assets/protector/code.bin").file_size
           print("pack vmp_lru=%s code.bin=%d byte" % (cfg.get("vmp_lru"), size))
           if cfg.get("vmp_lru") == 32 or size < 1_000_000:
@@ -476,6 +662,7 @@ jobs:
           CM_KEYSTORE_PASSWORD: ${{ secrets.CM_KEYSTORE_PASSWORD }}
           CM_KEY_ALIAS: ${{ secrets.CM_KEY_ALIAS }}
           CM_KEY_PASSWORD: ${{ secrets.CM_KEY_PASSWORD }}
+          ALVSIA_EXPECTED_SIGNER_SHA256: ${{ vars.ALVSIA_EXPECTED_SIGNER_SHA256 }}
         run: |
           set -euo pipefail
           KS="$RUNNER_TEMP/alvsia-release.jks"
