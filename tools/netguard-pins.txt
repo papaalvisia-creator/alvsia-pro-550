@@ -1,0 +1,31 @@
+# NetGuard leaf pins for alvsiapanel.unaux.com (XopProtector --pin-certs).
+#
+# Format: SHA-256 hex fingerprint of the DER-encoded leaf certificate,
+# one per line. This is NOT the base64 SPKI pin from network_security_config.xml:
+# the packer (PackerMain.readPinCertFile, pinned XopProtector 5990c31) rejects
+# any line that is not exactly 64 hex chars, and the runtime reader
+# (NetGuard.loadConfig) only accepts 64-char lowercase hex leaf fingerprints
+# and compares them against chain[0] (the leaf). A base64 SPKI pin copied
+# here would fail the build (packer) or be silently dropped (runtime).
+#
+# Pin 1 below is the leaf fingerprint of the live panel certificate:
+#   - SPKI pin (NSC / Vault.kt / pinned_http.py): sha256/3dKRo5uvtVM2x5/NJsOEKFEy803l0rPct3Jv0AoiukE=
+#   - Leaf SHA-256 fingerprint (this file): 77ad7908abec1639ef23f778284ec231693654a9210d3edd1ab8a067865ba0ef
+#   - Verified against Certificate Transparency (CertSpotter issuance
+#     id 18546128244): pubkey_sha256 of that cert base64-encodes to the SPKI
+#     pin above, cert_sha256 is the fingerprint below, validity
+#     2026-11-22T00:00:00Z -> 2027-02-20T23:59:59Z (ZeroSSL).
+#   - Same value already shipped in the 2026-11-29 build
+#     ALVSIA_LUA_PAK_TOOL_1_vzs5.apk (netguard pin: 1).
+#
+# Why only ONE pin (not the 3 NSC pins): NSC pins 2 and 3 are CA SPKI pins
+# (ZeroSSL ECC DV SSL CA 2 intermediate, Sectigo Public Server Authentication
+# Root E46 root). NetGuard only ever checks the leaf certificate, so a CA
+# fingerprint could never match and must not be listed here. NSC keeps
+# covering renewal via its CA pins; NetGuard does not.
+#
+# RENEWAL WARNING: this pin is tied to the leaf certificate, which expires
+# 2027-02-20. When the panel certificate renews (new leaf = new fingerprint),
+# refresh this file BEFORE that build or NetGuard will report
+# ssl_pin_mismatch and reject panel HTTPS.
+77ad7908abec1639ef23f778284ec231693654a9210d3edd1ab8a067865ba0ef

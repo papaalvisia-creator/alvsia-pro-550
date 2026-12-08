@@ -571,7 +571,11 @@ jobs:
           # Guard below is UNCHANGED: vmp_lru must be 256 and code.bin
           # >= 1,000,000 byte. The vmp_lru=256 PackerMain patch above is
           # also unchanged.
-          java -jar "$PACKER" "$RUNNER_TEMP/alvsia-xop-input.apk" -o "$RUNNER_TEMP/alvsia-xop-candidate.apk" --shell-dir "$XOP/executable/shell-files" --profile industry --protect-so --encrypt-assets --detect-proxy --so-decrypt-mode lazy \
+          # NetGuard leaf pins: --pin-certs feeds tools/netguard-pins.txt
+          # (leaf SHA-256 hex, one per line) into assets/protector/netguard.json.
+          # The packer fails the build if the file is missing or a line is
+          # not 64 hex; do NOT paste the base64 SPKI pins from the NSC here.
+          java -jar "$PACKER" "$RUNNER_TEMP/alvsia-xop-input.apk" -o "$RUNNER_TEMP/alvsia-xop-candidate.apk" --shell-dir "$XOP/executable/shell-files" --profile industry --protect-so --encrypt-assets --detect-proxy --so-decrypt-mode lazy --pin-certs "$GITHUB_WORKSPACE/tools/netguard-pins.txt" \
             --hollow-prefix Lcom/alvsia/pro/ \
             --hollow-prefix Lokhttp3/ \
             --hollow-prefix Lokio/ \
