@@ -135,10 +135,11 @@ jobs:
           fi
           # seal_python.py --seal writes one .alv per protected module
           # (28 entries in MODULES) plus 2 Phase 9 bootstrap payloads
-          # (alvsia_bridge, sealed_loader) under app/src/main/python/sealed/.
+          # (alvsia_bridge, sealed_loader) plus 23 Phase 11 extra modules
+          # under app/src/main/python/sealed/.
           SEALED_COUNT=$(find app/src/main/python/sealed -maxdepth 1 -type f -name '*.alv' | wc -l)
-          if [ "$SEALED_COUNT" -lt 30 ]; then
-            echo "ERROR: only $SEALED_COUNT sealed .alv payloads present (expected >= 30); seal step did not run"
+          if [ "$SEALED_COUNT" -lt 53 ]; then
+            echo "ERROR: only $SEALED_COUNT sealed .alv payloads present (expected >= 53); seal step did not run"
             exit 1
           fi
           for blob in alvsia_bridge.alv sealed_loader.alv; do
@@ -146,10 +147,24 @@ jobs:
           done
           # Phase 9: the bootstrap sources themselves must be out of the tree,
           # so Chaquopy cannot package them as plaintext .pyc into app.imy.
-          for src in app/src/main/python/alvsia_bridge.py app/src/main/python/sealed_loader.py app/src/main/python/sealed/__init__.py; do
-            if [ -e "$src" ]; then echo "ERROR: bootstrap source still in tree after seal: $src"; exit 1; fi
+          # Phase 11: the same holds for the 23 extra modules -- after the
+          # seal no .py source scheduled for sealing may remain in the tree.
+          for src in app/src/main/python/alvsia_bridge.py app/src/main/python/sealed_loader.py app/src/main/python/sealed/__init__.py \
+            app/src/main/python/alvsia_reference_tools.py app/src/main/python/archive_engine.py \
+            app/src/main/python/lua_engine/__init__.py app/src/main/python/lua_engine/protector_registry.py \
+            app/src/main/python/lua_intelligence/__init__.py app/src/main/python/lua_intelligence/candidates.py \
+            app/src/main/python/lua_intelligence/core.py app/src/main/python/lua_intelligence/fingerprint.py \
+            app/src/main/python/lua_intelligence/fusion.py app/src/main/python/lua_intelligence/ir.py \
+            app/src/main/python/lua_intelligence/knowledge.py app/src/main/python/lua_intelligence/layers.py \
+            app/src/main/python/lua_intelligence/model.py app/src/main/python/lua_intelligence/oracle.py \
+            app/src/main/python/lua_intelligence/structure.py app/src/main/python/lua_recovery_proof.py \
+            app/src/main/python/module_adapters.py app/src/main/python/smart_archive_engine.py \
+            app/src/main/python/smart_archive_lua_engine.py app/src/main/python/smart_data_engine.py \
+            app/src/main/python/smart_lua_engine.py app/src/main/python/smart_pak_lua_engine.py \
+            app/src/main/python/smart_premium_source_fusion.py; do
+            if [ -e "$src" ]; then echo "ERROR: sealed source still in tree after seal: $src"; exit 1; fi
           done
-          echo "PASS: seal ran (native seed patched, $SEALED_COUNT sealed payloads, bootstrap sources removed)"
+          echo "PASS: seal ran (native seed patched, $SEALED_COUNT sealed payloads, sealed sources removed)"
 
       - name: Build unsigned APK
         env:

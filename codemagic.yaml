@@ -95,18 +95,31 @@ workflows:
       - name: Verify seal ran (fail-closed)
         script: |
           set -e
-          # 28 protected modules + 2 Phase 9 bootstrap payloads.
+          # 28 protected modules + 2 Phase 9 bootstrap payloads + 23 Phase 11 extra modules.
           SEALED_COUNT=$(find app/src/main/python/sealed -maxdepth 1 -type f -name '*.alv' | wc -l)
-          test "$SEALED_COUNT" -ge 30 || { echo "ERROR: only $SEALED_COUNT sealed .alv payloads present (expected >= 30)"; exit 1; }
+          test "$SEALED_COUNT" -ge 53 || { echo "ERROR: only $SEALED_COUNT sealed .alv payloads present (expected >= 53)"; exit 1; }
           for blob in alvsia_bridge.alv sealed_loader.alv; do
             test -s "app/src/main/python/sealed/$blob" || { echo "ERROR: missing sealed bootstrap payload $blob"; exit 1; }
           done
           # Phase 9: bootstrap sources must be out of the tree so Chaquopy
           # cannot package them as plaintext .pyc into app.imy.
-          for src in app/src/main/python/alvsia_bridge.py app/src/main/python/sealed_loader.py app/src/main/python/sealed/__init__.py; do
-            test ! -e "$src" || { echo "ERROR: bootstrap source still in tree after seal: $src"; exit 1; }
+          # Phase 11: the same holds for the 23 extra modules.
+          for src in app/src/main/python/alvsia_bridge.py app/src/main/python/sealed_loader.py app/src/main/python/sealed/__init__.py \
+            app/src/main/python/alvsia_reference_tools.py app/src/main/python/archive_engine.py \
+            app/src/main/python/lua_engine/__init__.py app/src/main/python/lua_engine/protector_registry.py \
+            app/src/main/python/lua_intelligence/__init__.py app/src/main/python/lua_intelligence/candidates.py \
+            app/src/main/python/lua_intelligence/core.py app/src/main/python/lua_intelligence/fingerprint.py \
+            app/src/main/python/lua_intelligence/fusion.py app/src/main/python/lua_intelligence/ir.py \
+            app/src/main/python/lua_intelligence/knowledge.py app/src/main/python/lua_intelligence/layers.py \
+            app/src/main/python/lua_intelligence/model.py app/src/main/python/lua_intelligence/oracle.py \
+            app/src/main/python/lua_intelligence/structure.py app/src/main/python/lua_recovery_proof.py \
+            app/src/main/python/module_adapters.py app/src/main/python/smart_archive_engine.py \
+            app/src/main/python/smart_archive_lua_engine.py app/src/main/python/smart_data_engine.py \
+            app/src/main/python/smart_lua_engine.py app/src/main/python/smart_pak_lua_engine.py \
+            app/src/main/python/smart_premium_source_fusion.py; do
+            test ! -e "$src" || { echo "ERROR: sealed source still in tree after seal: $src"; exit 1; }
           done
-          echo "PASS: seal ran ($SEALED_COUNT sealed payloads, bootstrap sources removed)"
+          echo "PASS: seal ran ($SEALED_COUNT sealed payloads, sealed sources removed)"
 
       - name: Seal runtime assets
         script: |

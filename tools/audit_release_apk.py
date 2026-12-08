@@ -48,6 +48,30 @@ EXPECTED_SEALED = {
     "lua_engine_protection_pipeline.alv",
     "lua_engine_vm_deobfuscator.alv",
     "sealed_loader.alv",
+    # Phase 11: the remaining 23 plain modules (53 sealed payloads total).
+    "alvsia_reference_tools.alv",
+    "archive_engine.alv",
+    "lua_engine___init__.alv",
+    "lua_engine_protector_registry.alv",
+    "lua_intelligence___init__.alv",
+    "lua_intelligence_candidates.alv",
+    "lua_intelligence_core.alv",
+    "lua_intelligence_fingerprint.alv",
+    "lua_intelligence_fusion.alv",
+    "lua_intelligence_ir.alv",
+    "lua_intelligence_knowledge.alv",
+    "lua_intelligence_layers.alv",
+    "lua_intelligence_model.alv",
+    "lua_intelligence_oracle.alv",
+    "lua_intelligence_structure.alv",
+    "lua_recovery_proof.alv",
+    "module_adapters.alv",
+    "smart_archive_engine.alv",
+    "smart_archive_lua_engine.alv",
+    "smart_data_engine.alv",
+    "smart_lua_engine.alv",
+    "smart_pak_lua_engine.alv",
+    "smart_premium_source_fusion.alv",
 }
 PROTECTED_MODULES = {
     "alvsia_bridge", "sealed_loader", "sealed/__init__",
@@ -59,6 +83,20 @@ PROTECTED_MODULES = {
     "lua_engine/luajit_decompiler", "lua_engine/container", "lua_engine/detector",
     "lua_engine/multi_format", "lua_engine/streaming_decompiler", "lua_engine/orchestrator",
     "lua_engine/protection", "lua_engine/protection_pipeline", "lua_engine/vm_deobfuscator",
+    # Phase 11: the remaining 23 plain modules -- every Python source in the
+    # tree is now a protected module, so no plaintext .py/.pyc may ship at all.
+    "alvsia_reference_tools", "archive_engine",
+    "lua_engine/__init__", "lua_engine/protector_registry",
+    "lua_intelligence/__init__", "lua_intelligence/candidates",
+    "lua_intelligence/core", "lua_intelligence/fingerprint",
+    "lua_intelligence/fusion", "lua_intelligence/ir",
+    "lua_intelligence/knowledge", "lua_intelligence/layers",
+    "lua_intelligence/model", "lua_intelligence/oracle",
+    "lua_intelligence/structure",
+    "lua_recovery_proof", "module_adapters",
+    "smart_archive_engine", "smart_archive_lua_engine",
+    "smart_data_engine", "smart_lua_engine",
+    "smart_pak_lua_engine", "smart_premium_source_fusion",
 }
 SEAL_MAGIC = b"ALVSEAL2"
 ASSET_MAGIC = b"ALVSA1\x00"
@@ -433,6 +471,13 @@ def main() -> int:
                                 plaintext.append(name)
                                 break
                     check(not plaintext, "protected Python source/bytecode absent as plaintext" if not plaintext else "plaintext protected modules: " + ", ".join(plaintext))
+                    # Phase 11: every Python source in the tree is sealed now,
+                    # so ANY plaintext .py/.pyc in app.imy -- even one from a
+                    # module nobody listed -- fails the audit. This is the
+                    # fail-closed form of the old "pyc polos" P1 warning.
+                    stray_plain = [n for n in members
+                                   if n.lower().endswith((".py", ".pyc")) and not n.startswith("sealed/")]
+                    check(not stray_plain, "no plaintext Python outside sealed/" if not stray_plain else "plaintext Python outside sealed/: " + ", ".join(stray_plain))
                     check("sealed_loader.alv" in {Path(n).name for n in members},
                           "sealed Python loader packaged")
             except (zipfile.BadZipFile, OSError) as exc:
