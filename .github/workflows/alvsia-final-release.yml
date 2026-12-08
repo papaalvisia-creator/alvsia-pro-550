@@ -165,6 +165,10 @@ jobs:
           # path supersedes it at runtime via PDX1/HMAC checks. A
           # self-consistent DEX hash needs a DexGuardian change (hash with
           # the constant masked out). Do not treat this as a verified digest.
+          # Phase 9: the real shipped shell-DEX hashes are recorded after the
+          # XOP pack in assets/protector/dex_attestation.json (step below);
+          # DexGuardian verifies THAT asset, never this first-pass digest,
+          # against the shell DEX.
           python3 - <<'PY'
           import hashlib, pathlib, re, sys, zipfile
           apk = pathlib.Path("validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk")
@@ -412,6 +416,46 @@ jobs:
           print("PACK VMP CHECK: PASS")
           PY
           python3 tools/prepare_xop_final.py "$RUNNER_TEMP/alvsia-xop-input.apk" "$RUNNER_TEMP/alvsia-xop-candidate.apk"
+
+      - name: Write post-pack DEX attestation (fail-closed)
+        run: |
+          set -euo pipefail
+          # Phase 9: BuildConfig.DEX_SHA256 is baked into the business DEX
+          # before the XOP pack, so it can never describe the shipped shell
+          # DEX. Record the FINAL shell-DEX hashes in a separate asset
+          # (assets/protector/dex_attestation.json) AFTER the pack and
+          # BEFORE final signing — signing never changes DEX bytes, so the
+          # values stay valid. DexGuardian verifies them at runtime when
+          # the asset exists; the P0 gate verifies them in CI.
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          targets = [tmp / "alvsia-xop-candidate.apk", tmp / "xopprotector.apk"]
+          done = []
+          for apk_path in targets:
+              if not apk_path.is_file():
+                  continue
+              with zipfile.ZipFile(apk_path) as z:
+                  names = set(z.namelist())
+                  if "assets/protector/dex_attestation.json" in names:
+                      raise SystemExit("ERROR: dex_attestation.json already present in %s; refusing to duplicate" % apk_path)
+                  for dex in ("classes.dex", "classes2.dex"):
+                      if dex not in names:
+                          raise SystemExit("ERROR: %s missing from %s" % (dex, apk_path))
+                  attestation = {
+                      "schema": 1,
+                      "dex_count": 2,
+                      "classes.dex": hashlib.sha256(z.read("classes.dex")).hexdigest(),
+                      "classes2.dex": hashlib.sha256(z.read("classes2.dex")).hexdigest(),
+                  }
+              # Append-only: existing entries (incl. stored .so files) are untouched.
+              with zipfile.ZipFile(apk_path, "a", zipfile.ZIP_DEFLATED) as z:
+                  z.writestr("assets/protector/dex_attestation.json", json.dumps(attestation, sort_keys=True).encode())
+              print("DEX_ATTESTATION %s classes.dex=%s... classes2.dex=%s..." % (apk_path.name, attestation["classes.dex"][:16], attestation["classes2.dex"][:16]))
+              done.append(apk_path.name)
+          if not done:
+              raise SystemExit("ERROR: no XOP candidate APK found for DEX attestation")
+          PY
 
       - name: Sign final XOP APK and verify
         env:

@@ -22,6 +22,7 @@ addition, not a weakening: cek_build's >4-byte check passes the
 observed 272-byte regression, while the last good build (v103)
 shipped 4,030,221 bytes.
 """
+import hashlib
 import json
 import os
 import re
@@ -152,6 +153,37 @@ def main():
         elif size < code_bin_min:
             fails.append("P0 code.bin %d byte < %d byte floor (last good v103: 4,030,221 byte)"
                          % (size, code_bin_min))
+
+    # Phase 9: post-pack DEX attestation. CI writes
+    # assets/protector/dex_attestation.json after the XOP pack (final
+    # shell-DEX hashes); an XOP build without it means the workflow step
+    # did not run. A pre-XOP build has no protector config either, and
+    # skips this check.
+    att_name = "assets/protector/dex_attestation.json"
+    if att_name not in names:
+        if "assets/protector/config.json" in names:
+            fails.append("P0 dex_attestation.json missing from XOP build (post-pack attestation step did not run?)")
+        else:
+            print("dex_attest  : absent (non-XOP build; skipped)")
+    else:
+        try:
+            att = json.loads(z.read(att_name))
+        except ValueError:
+            fails.append("P0 dex_attestation.json is not parseable JSON")
+            att = None
+        if isinstance(att, dict):
+            if att.get("dex_count") != 2:
+                fails.append("P0 dex_attestation.json dex_count != 2 (got %r)" % (att.get("dex_count"),))
+            for dex in ("classes.dex", "classes2.dex"):
+                want = att.get(dex, "")
+                if dex not in names:
+                    fails.append("P0 %s missing from final APK, attestation cannot be verified" % dex)
+                    continue
+                got = hashlib.sha256(z.read(dex)).hexdigest()
+                print("dex_attest  : %s %s... (attested %s...)" % (dex, got[:16], str(want)[:16]))
+                if got != want:
+                    fails.append("P0 dex_attestation.json %s mismatch: APK %s... != attested %s..."
+                                 % (dex, got[:16], str(want)[:16]))
 
     print()
     if fails:

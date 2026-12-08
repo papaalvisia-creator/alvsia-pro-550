@@ -17,9 +17,17 @@ android {
         versionName = "6.0.4-smart-premium"
         buildConfigField("int", "PROTO", "2")
         buildConfigField("String", "CERT_SHA256", "\"99b33815c88a17abbcfe22be15250363f6dfc79c11ffc980e71b62b74b1f295c\"")
-        // Sprint 1: DEX hash placeholder — CodeMagic seal script patches this at build time
+        // Sprint 1: DEX hash placeholder — CI patches this at build time.
+        // Phase 9: this is the FIRST-PASS pre-rebuild DEX digest (presence
+        // attestation only). It is NOT the shipped shell DEX hash and must
+        // never be compared against it — DexGuardian skips the comparison
+        // on XOP builds; the post-pack asset dex_attestation.json carries
+        // the real shell-DEX hashes instead.
         buildConfigField("String", "DEX_SHA256", "\"0000000000000000000000000000000000000000000000000000000000000000\"")
-        buildConfigField("int", "EXPECTED_DEX_COUNT", "1")
+        // Phase 9: XOP always ships shell DEX (classes.dex) + junk DEX
+        // (classes2.dex) = 2. The old value 1 made every XOP build report
+        // dex_count_mismatch on the legacy path.
+        buildConfigField("int", "EXPECTED_DEX_COUNT", "2")
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
