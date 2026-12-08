@@ -1656,8 +1656,9 @@ class TencentPakFile:
                         _sb96393f68f4d = PakCrypto.decrypt_block(bytes(_sb96393f68f4d), file_path, _se33e912f7767)
                     remaining_size = max(0, int(getattr(entry, 'uncompressed_size', 0)) - _sbb61cc6b3e63.tell())
                     block_limit = None
-                    if entry.compression_block_size > 0 and remaining_size > 0:
-                        block_limit = min(int(entry.compression_block_size), remaining_size)
+                    block_size = int(getattr(entry, 'compression_block_size', 0) or 0)
+                    if block_size > 0 and remaining_size > 0:
+                        block_limit = min(block_size, remaining_size)
                     _sb96393f68f4d = PakCompression.decompress_block(
                         _sb96393f68f4d, self._zstd_dict, _s5206fe150a33,
                         max_output_size=block_limit,
@@ -2894,8 +2895,9 @@ def run_pak_unpack(pak_path, out_dir, authorization_operation='pak.unpack'):
             return {
                 'ok': False,
                 'error': (
-                    f'incomplete PAK extraction: expected={expected}, '
-                    f'written={written}, on_disk={actual_on_disk}, skipped={skipped}'
+                    f'incomplete PAK extraction (output file count mismatch): '
+                    f'expected={expected}, written={written}, '
+                    f'on_disk={actual_on_disk}, skipped={skipped}'
                 ),
                 'stats': stats,
                 'out': str(out_dir),

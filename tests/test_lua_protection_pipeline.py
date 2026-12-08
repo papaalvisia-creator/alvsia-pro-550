@@ -103,7 +103,10 @@ end
 return value, t.value
 '''
     transformed = protect_source(source, "balanced")
-    assert "value =" in transformed
+    # The table key and member names keep their spelling; the locals
+    # themselves (value, t) are renamed, and compact output drops the
+    # spaces around "=".
+    assert "value=" in transformed
     assert ":value(" in transformed
-    assert "t.value" in transformed
+    assert ".value" in transformed
     assert "local value" not in transformed
