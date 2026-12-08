@@ -51,8 +51,14 @@ def execute(input_path, output_dir, work_dir=None, archive_kind="auto",
                 "error": detected.get("error", "unsupported archive"), "detect": detected}
 
     fmt = detected.get("format")
-    if archive_kind not in ("auto", fmt):
-        expected = "tencent-pak" if archive_kind == "pak" else "obb-zip"
+    # Callers pass the short kind ("obb"/"pak"); detection reports the
+    # canonical format ("obb-zip"/"tencent-pak"). Normalize before comparing
+    # or every correctly-detected OBB is rejected as a mismatch.
+    expected_format = {"pak": "tencent-pak", "obb": "obb-zip"}.get(
+        archive_kind, archive_kind
+    )
+    if archive_kind != "auto" and expected_format != fmt:
+        expected = expected_format
         return {"ok": False, "engine": "SMART " + archive_kind.upper(),
                 "stage": "detect", "error": f"expected {expected}, detected {fmt}"}
 

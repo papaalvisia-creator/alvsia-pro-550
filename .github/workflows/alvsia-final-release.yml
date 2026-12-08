@@ -85,8 +85,10 @@ jobs:
           fi
           command -v luac5.3
           python3 tools/security_release_check.py
+          python3 -m pip install --disable-pip-version-check cryptography
           python3 tests/test_release_pipeline_consistency.py
           python3 tests/test_release_apk_audit_policy.py
+          python3 tests/test_protector_config_crypto.py
           python3 -m unittest tests.test_security_wiring tests.test_security_fabric
           python3 -m pip install --disable-pip-version-check pycryptodome pytest && python3 -m pytest -q tests/test_tool_dispatch.py
           python3 -m unittest tests.test_live_workspace_and_file_limits
@@ -122,6 +124,48 @@ jobs:
           p.write_text(s.replace(old,"static const unsigned char _alvsia_seal_seed[32] = {"+values+"};"))
           PY
 
+      - name: Verify seal ran (fail-closed)
+        run: |
+          set -euo pipefail
+          # A skipped seal must fail here, not silently ship unsealed code.
+          # The native seed placeholder is gone only if the seal step above ran.
+          if grep -Fq 'static const unsigned char _alvsia_seal_seed[32] = {0};' app/src/main/cpp/rasp_guard.cpp; then
+            echo "ERROR: seal seed placeholder still present; seal step did not run"
+            exit 1
+          fi
+          # seal_python.py --seal writes one .alv per protected module
+          # (28 entries in MODULES) plus 2 Phase 9 bootstrap payloads
+          # (alvsia_bridge, sealed_loader) plus 23 Phase 11 extra modules
+          # under app/src/main/python/sealed/.
+          SEALED_COUNT=$(find app/src/main/python/sealed -maxdepth 1 -type f -name '*.alv' | wc -l)
+          if [ "$SEALED_COUNT" -lt 53 ]; then
+            echo "ERROR: only $SEALED_COUNT sealed .alv payloads present (expected >= 53); seal step did not run"
+            exit 1
+          fi
+          for blob in alvsia_bridge.alv sealed_loader.alv; do
+            test -s "app/src/main/python/sealed/$blob" || { echo "ERROR: missing sealed bootstrap payload $blob"; exit 1; }
+          done
+          # Phase 9: the bootstrap sources themselves must be out of the tree,
+          # so Chaquopy cannot package them as plaintext .pyc into app.imy.
+          # Phase 11: the same holds for the 23 extra modules -- after the
+          # seal no .py source scheduled for sealing may remain in the tree.
+          for src in app/src/main/python/alvsia_bridge.py app/src/main/python/sealed_loader.py app/src/main/python/sealed/__init__.py \
+            app/src/main/python/alvsia_reference_tools.py app/src/main/python/archive_engine.py \
+            app/src/main/python/lua_engine/__init__.py app/src/main/python/lua_engine/protector_registry.py \
+            app/src/main/python/lua_intelligence/__init__.py app/src/main/python/lua_intelligence/candidates.py \
+            app/src/main/python/lua_intelligence/core.py app/src/main/python/lua_intelligence/fingerprint.py \
+            app/src/main/python/lua_intelligence/fusion.py app/src/main/python/lua_intelligence/ir.py \
+            app/src/main/python/lua_intelligence/knowledge.py app/src/main/python/lua_intelligence/layers.py \
+            app/src/main/python/lua_intelligence/model.py app/src/main/python/lua_intelligence/oracle.py \
+            app/src/main/python/lua_intelligence/structure.py app/src/main/python/lua_recovery_proof.py \
+            app/src/main/python/module_adapters.py app/src/main/python/smart_archive_engine.py \
+            app/src/main/python/smart_archive_lua_engine.py app/src/main/python/smart_data_engine.py \
+            app/src/main/python/smart_lua_engine.py app/src/main/python/smart_pak_lua_engine.py \
+            app/src/main/python/smart_premium_source_fusion.py; do
+            if [ -e "$src" ]; then echo "ERROR: sealed source still in tree after seal: $src"; exit 1; fi
+          done
+          echo "PASS: seal ran (native seed patched, $SEALED_COUNT sealed payloads, sealed sources removed)"
+
       - name: Build unsigned APK
         env:
           CHAQUOPY_BUILD_PYTHON: python3.12
@@ -132,8 +176,74 @@ jobs:
           APK=$(find app/build/outputs/apk/release -type f -name '*.apk' | head -n 1)
           test -s "$APK"
           mkdir -p validation-artifacts
-          cp "$APK" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0_unsigned.apk
-          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0_unsigned.apk
+          cp "$APK" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+
+      - name: Patch DEX attestation (fail-closed)
+        env:
+          CHAQUOPY_BUILD_PYTHON: python3.12
+        run: |
+          set -euo pipefail
+          # NOTE (Slice 2): BuildConfig.DEX_SHA256 is baked into classes.dex,
+          # so a hash of the DEX can never equal itself after patching. This
+          # records the first-pass DEX hash as a presence attestation
+          # (non-zero proves the seal/attestation ran); DexGuardian's XOP
+          # path supersedes it at runtime via PDX1/HMAC checks. A
+          # self-consistent DEX hash needs a DexGuardian change (hash with
+          # the constant masked out). Do not treat this as a verified digest.
+          # Phase 9: the real shipped shell-DEX hashes are recorded after the
+          # XOP pack in assets/protector/dex_attestation.json (step below);
+          # DexGuardian verifies THAT asset, never this first-pass digest,
+          # against the shell DEX.
+          python3 - <<'PY'
+          import hashlib, pathlib, re, sys, zipfile
+          apk = pathlib.Path("validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk")
+          digest = hashlib.sha256(zipfile.ZipFile(apk).read("classes.dex")).hexdigest()
+          assert re.fullmatch(r"[0-9a-f]{64}", digest) and set(digest) != {"0"}, "refusing placeholder DEX hash"
+          p = pathlib.Path("app/build.gradle.kts")
+          s = p.read_text()
+          # NOTE (Phase 8): the placeholder is written Kotlin-escaped in
+          # build.gradle.kts (\"<64 zeros>\"), so match the 64 zeros
+          # themselves and replace only the digits, keeping the
+          # surrounding quotes/escapes intact.
+          old = "0" * 64
+          if s.count(old) != 1:
+              raise SystemExit("DEX_SHA256 placeholder missing or ambiguous in app/build.gradle.kts")
+          p.write_text(s.replace(old, digest))
+          print("DEX_SHA256 patched: %s..." % digest[:16])
+          PY
+          # Rebuild so the shipped APK carries a non-zero attestation, then
+          # re-stage the unsigned artifact the downstream steps sign.
+          chmod +x ./gradlew
+          bash tools/run_gradle_with_retry.sh ./gradlew assembleRelease --no-daemon --stacktrace
+          APK=$(find app/build/outputs/apk/release -type f -name '*.apk' | head -n 1)
+          test -s "$APK"
+          cp "$APK" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+          # The rebuilt DEX must carry the patched attestation: if it does
+          # not, the patch did not take effect and the build must stop.
+          # NOTE (Phase 8): do NOT scan the whole DEX for 64 zeros. One
+          # 64-zero run legitimately remains in classes.dex by design:
+          # DexGuardian.kt compares BuildConfig.DEX_SHA256 against the
+          # 64-zero literal (debug placeholder guard), so that string
+          # constant is compiled into the DEX. Before the patch there are
+          # 2 runs (placeholder field + guard); after the patch exactly 1
+          # (guard only). Verify the patched digest is present instead.
+          python3 - <<'PY'
+          import pathlib, re, sys, zipfile
+          gradle = pathlib.Path("app/build.gradle.kts").read_text()
+          line = next(ln for ln in gradle.splitlines()
+                      if "buildConfigField" in ln and "DEX_SHA256" in ln)
+          digest = re.search(r"[0-9a-f]{64}", line).group(0)
+          if set(digest) == {"0"}:
+              raise SystemExit("ERROR: DEX_SHA256 still the placeholder in app/build.gradle.kts")
+          dex = zipfile.ZipFile("validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk").read("classes.dex")
+          if digest.encode() not in dex:
+              raise SystemExit("ERROR: patched DEX_SHA256 digest not present in rebuilt classes.dex")
+          if dex.count(b"0" * 64) != 1:
+              raise SystemExit("ERROR: unexpected 64-zero runs in rebuilt classes.dex (expected exactly 1: DexGuardian placeholder guard)")
+          print("PASS: rebuilt DEX carries non-zero DEX_SHA256 attestation")
+          PY
 
       - name: Sign baseline for XOP
         env:
@@ -163,7 +273,7 @@ jobs:
           test -n "$KSPASS"
           export KSPASS KEYPASS
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass env:KSPASS --key-pass env:KEYPASS --out "$RUNNER_TEMP/alvsia-xop-input.apk" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0_unsigned.apk
+          "$APKSIGNER" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass env:KSPASS --key-pass env:KEYPASS --out "$RUNNER_TEMP/alvsia-xop-input.apk" validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
           "$APKSIGNER" verify --verbose --print-certs "$RUNNER_TEMP/alvsia-xop-input.apk"
 
       - name: Build XopProtector and pack candidate
@@ -214,14 +324,352 @@ jobs:
           if s.count(marker)!=1: raise SystemExit("unexpected Xop native Gradle layout")
           p.write_text(s.replace(marker, marker+'\n    ndkVersion = "27.0.12077973"',1))
           PY
+          # ALVSIA-VMP-8B: upstream 0.7.x hardcodes vmp_lru=32 (the VMP-off
+          # default) in config.json — no CLI flag changes it. Restore the v103
+          # value (256) whenever this pack actually hollowed/VMP'd methods
+          # into code.bin; keep 32 when code.bin is empty so a VMP-off pack
+          # can never masquerade as VMP-on. Same in-workflow patch pattern as
+          # the AssetsEncryptor patch above; fails closed on layout drift.
+          python3 - "$XOP/packer/src/main/java/com/yqsh/protector/packer/PackerMain.java" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          anchor_cfg = '            String configPayload = String.format(Locale.US,\n'
+          inject = ('            // ALVSIA-VMP-8B: vmp_lru restores the v103 value (256) when\n'
+                    '            // this pack hollowed or VMP-compiled methods into code.bin;\n'
+                    '            // 32 stays the VMP-off value for an empty code.bin.\n'
+                    '            int vmpLruTotal = 0;\n'
+                    '            for (java.util.List<InsnRecord> vmpLruRecs : all.values()) {\n'
+                    '                vmpLruTotal += vmpLruRecs.size();\n'
+                    '            }\n'
+                    '            int vmpLru = vmpLruTotal > 0 ? 256 : 32;\n')
+          if s.count(anchor_cfg) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (configPayload anchor); refusing blind patch")
+          s = s.replace(anchor_cfg, inject + anchor_cfg, 1)
+          anchor_arg = '                    32,\n'
+          if s.count(anchor_arg) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (vmp_lru arg anchor); refusing blind patch")
+          s = s.replace(anchor_arg, '                    vmpLru,\n', 1)
+          anchor_log = '                    + " vmp_lru=32"\n'
+          if s.count(anchor_log) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (vmp_lru log anchor); refusing blind patch")
+          s = s.replace(anchor_log, '                    + " vmp_lru=" + vmpLru\n', 1)
+          p.write_text(s)
+          print("PASS: Xop PackerMain patched for ALVSIA VMP LRU (256 when code.bin non-empty)")
+          PY
+          # ALVSIA-CFG-11: seal the protector config (P1: config protector
+          # masih teks polos). PackerMain writes config.json as plaintext
+          # JSON; write the ALVCFG1 envelope instead (AES-128-GCM,
+          # cert/package-bound key). The native shell, DexGuardian and the
+          # CI gate open it with the same derivation. Same in-workflow patch
+          # pattern as the vmp_lru fix above; fails closed on layout drift.
+          python3 - "$XOP/packer/src/main/java/com/yqsh/protector/packer/PackerMain.java" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          # 1. Seal the config write.
+          anchor_write = (
+              '            String hmac = computeHmacHex(configPayload, hmacKey);\n'
+              '            String config = configPayload + ",\\"_hmac\\":\\"" + hmac + "\\"}\\n";\n'
+              '            Files.writeString(new File(assetsProtector, "config.json").toPath(), config,\n'
+              '                    StandardCharsets.UTF_8);\n'
+          )
+          replacement_write = (
+              '            String hmac = computeHmacHex(configPayload, hmacKey);\n'
+              '            String config = configPayload + ",\\"_hmac\\":\\"" + hmac + "\\"}\\n";\n'
+              '            // ALVSIA-CFG-11: seal the protector config (P1: config protector\n'
+              '            // masih teks polos). Envelope: ALVCFG1 magic + AES-128-GCM\n'
+              '            // (nonce||ct||tag) with the cert/package-bound key from\n'
+              '            // sealProtectorConfig(). The shell + DexGuardian + CI gate open\n'
+              '            // it with the same derivation; the plaintext JSON never reaches\n'
+              '            // the APK. The _hmac inside still covers the plaintext payload.\n'
+              '            Files.write(new File(assetsProtector, "config.json").toPath(),\n'
+              '                    sealProtectorConfig(config, appSignSha256, packageName));\n'
+          )
+          if s.count(anchor_write) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (config write anchor); refusing blind patch")
+          s = s.replace(anchor_write, replacement_write, 1)
+          # 2. Add the seal helpers before computeHmacHex.
+          anchor_helper = (
+              '    /** Compute HMAC-SHA256 hex string for config.json integrity protection.\n'
+          )
+          replacement_helper = (
+              '    /** ALVSIA-CFG-11: sealed protector-config envelope magic (8 bytes). */\n'
+              '    private static final byte[] ALVSIA_CFG_MAGIC =\n'
+              "            new byte[]{'A', 'L', 'V', 'C', 'F', 'G', '1', 0};\n"
+              '    /** ALVSIA-CFG-11: KDF domain for the cert/package-bound config key. */\n'
+              '    private static final String ALVSIA_CFG_DOMAIN = "ALV-CFG-v1";\n'
+              '\n'
+              '    /**\n'
+              '     * ALVSIA-CFG-11: derive the 16-byte AES-128-GCM config key as\n'
+              '     * SHA-256("ALV-CFG-v1" || cert_sha256_bytes || package_utf8)[0:16].\n'
+              '     * The key is bound to the release signing certificate + package name,\n'
+              '     * so it is derivable by every legitimate reader (packer, native shell,\n'
+              '     * DexGuardian, CI gate) with no new secret to distribute. It is\n'
+              '     * obfuscation-grade by design: anyone holding the APK can derive it\n'
+              '     * from the public certificate. Tamper evidence still comes from the\n'
+              '     * K_master-derived _hmac, which this envelope does not touch.\n'
+              '     * Must match native engine.cpp, ProtectorConfigCrypto.kt and\n'
+              '     * tools/protector_config_crypto.py byte for byte.\n'
+              '     */\n'
+              '    private static byte[] alvsiaConfigKey(String appSignSha256Hex, String packageName)\n'
+              '            throws Exception {\n'
+              '        MessageDigest md = MessageDigest.getInstance("SHA-256");\n'
+              '        md.update(ALVSIA_CFG_DOMAIN.getBytes(StandardCharsets.UTF_8));\n'
+              '        md.update(KeyLadder.fromHex(appSignSha256Hex));\n'
+              '        md.update(packageName.getBytes(StandardCharsets.UTF_8));\n'
+              '        byte[] digest = md.digest();\n'
+              '        byte[] key = new byte[CryptoUtils.AES_KEY_LEN];\n'
+              '        System.arraycopy(digest, 0, key, 0, key.length);\n'
+              '        Arrays.fill(digest, (byte) 0);\n'
+              '        return key;\n'
+              '    }\n'
+              '\n'
+              '    /** ALVSIA-CFG-11: seal plaintext config JSON as MAGIC || AES-128-GCM(nonce||ct||tag). */\n'
+              '    private static byte[] sealProtectorConfig(String configJson, String appSignSha256Hex,\n'
+              '            String packageName) throws Exception {\n'
+              '        byte[] plain = configJson.getBytes(StandardCharsets.UTF_8);\n'
+              '        byte[] sealed = CryptoUtils.aesGcmEncrypt(\n'
+              '                alvsiaConfigKey(appSignSha256Hex, packageName), plain);\n'
+              '        byte[] out = new byte[ALVSIA_CFG_MAGIC.length + sealed.length];\n'
+              '        System.arraycopy(ALVSIA_CFG_MAGIC, 0, out, 0, ALVSIA_CFG_MAGIC.length);\n'
+              '        System.arraycopy(sealed, 0, out, ALVSIA_CFG_MAGIC.length, sealed.length);\n'
+              '        return out;\n'
+              '    }\n'
+              '\n'
+              '    /** Compute HMAC-SHA256 hex string for config.json integrity protection.\n'
+          )
+          if s.count(anchor_helper) != 1:
+              raise SystemExit("unexpected Xop PackerMain layout (computeHmacHex anchor); refusing blind patch")
+          s = s.replace(anchor_helper, replacement_helper, 1)
+          p.write_text(s)
+          print("PASS: Xop PackerMain patched for ALVSIA sealed protector config (ALVCFG1)")
+          PY
+          # ALVSIA-CFG-11: open the sealed config envelope in the native shell.
+          # engine.cpp reads config.json as JSON; alvsia_config_open() decrypts
+          # the ALVCFG1 envelope first (plaintext passes through unchanged),
+          # failing closed on authentication failure. Same patch pattern;
+          # fails closed on layout drift.
+          python3 - "$XOP/native/src/main/cpp/runtime/engine.cpp" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          # 1. Include the AES-GCM API.
+          anchor_inc = '#include "crypto/apk_sign.h"\n'
+          if s.count(anchor_inc) != 1:
+              raise SystemExit("unexpected Xop engine.cpp layout (include anchor); refusing blind patch")
+          s = s.replace(anchor_inc, anchor_inc + '#include "crypto/aes.h"\n', 1)
+          # 2. Add the envelope opener before parse_config_json.
+          anchor_fn = 'static void parse_config_json(const std::string& json_text) {\n'
+          helper = (
+              '/** ALVSIA-CFG-11: sealed protector-config envelope.\n'
+              ' * config.json may ship as MAGIC(8) || nonce(12) || ciphertext || tag(16)\n'
+              ' * (AES-128-GCM, key = SHA-256("ALV-CFG-v1" || cert_sha256 || package)[0:16]).\n'
+              ' * Plaintext JSON configs pass through unchanged (old packs). A sealed\n'
+              ' * envelope that fails authentication returns false: the caller fails\n'
+              ' * closed and never parses ciphertext as JSON. The _hmac check inside\n'
+              ' * parse_config_json() still runs on the plaintext and is unchanged.\n'
+              ' * Must match PackerMain.sealProtectorConfig(), ProtectorConfigCrypto.kt\n'
+              ' * and tools/protector_config_crypto.py byte for byte. */\n'
+              'static const uint8_t kAlvsiaCfgMagic[8] = {\'A\', \'L\', \'V\', \'C\', \'F\', \'G\', \'1\', 0};\n'
+              'static bool alvsia_config_open(std::string* bytes, const uint8_t cert[32],\n'
+              '                               const std::string& package) {\n'
+              '    if (bytes->size() < sizeof(kAlvsiaCfgMagic)\n'
+              '            || memcmp(bytes->data(), kAlvsiaCfgMagic, sizeof(kAlvsiaCfgMagic)) != 0) {\n'
+              '        return true;  // Not sealed: plaintext JSON path, leave bytes untouched.\n'
+              '    }\n'
+              '    const size_t enc_len = bytes->size() - sizeof(kAlvsiaCfgMagic);\n'
+              '    if (enc_len < protector::crypto::GCM_NONCE_LEN + protector::crypto::GCM_TAG_LEN + 1) {\n'
+              '        PLOGE("config.json sealed envelope too short");\n'
+              '        return false;\n'
+              '    }\n'
+              '    static const char kDomain[] = "ALV-CFG-v1";\n'
+              '    uint8_t digest[32];\n'
+              '    {\n'
+              '        protector::crypto::sha256_ctx ctx;\n'
+              '        protector::crypto::sha256_init(&ctx);\n'
+              '        protector::crypto::sha256_update(&ctx, kDomain, sizeof(kDomain) - 1);\n'
+              '        protector::crypto::sha256_update(&ctx, cert, 32);\n'
+              '        protector::crypto::sha256_update(&ctx, package.data(), package.size());\n'
+              '        protector::crypto::sha256_final(&ctx, digest);\n'
+              '    }\n'
+              '    uint8_t key[16];\n'
+              '    memcpy(key, digest, sizeof(key));\n'
+              '    memset(digest, 0, sizeof(digest));\n'
+              '    const size_t plain_len = enc_len - protector::crypto::GCM_NONCE_LEN\n'
+              '            - protector::crypto::GCM_TAG_LEN;\n'
+              '    std::string plain(plain_len, char(0));\n'
+              '    const uint8_t* enc = reinterpret_cast<const uint8_t*>(bytes->data())\n'
+              '            + sizeof(kAlvsiaCfgMagic);\n'
+              '    bool ok = protector::crypto::aes128_gcm_decrypt(\n'
+              '            key, enc, enc_len,\n'
+              '            reinterpret_cast<uint8_t*>(&plain[0]), plain_len);\n'
+              '    memset(key, 0, sizeof(key));\n'
+              '    if (!ok) {\n'
+              '        PLOGE("config.json sealed envelope authentication failed");\n'
+              '        return false;\n'
+              '    }\n'
+              '    *bytes = plain;\n'
+              '    return true;\n'
+              '}\n'
+              '\n'
+              'static void parse_config_json(const std::string& json_text) {\n'
+          )
+          if s.count(anchor_fn) != 1:
+              raise SystemExit("unexpected Xop engine.cpp layout (parse_config_json anchor); refusing blind patch")
+          s = s.replace(anchor_fn, helper, 1)
+          # 3. Open the envelope at the call site.
+          anchor_call = '    parse_config_json(read_file(config_path));\n'
+          replacement_call = (
+              '    std::string config_bytes = read_file(config_path);\n'
+              '    if (!alvsia_config_open(&config_bytes, cert, state.app_package)) {\n'
+              '        PLOGE("config.json sealed envelope could not be opened");\n'
+              '        protector::risk::crash_exit();\n'
+              '        return;\n'
+              '    }\n'
+              '    parse_config_json(config_bytes);\n'
+          )
+          if s.count(anchor_call) != 1:
+              raise SystemExit("unexpected Xop engine.cpp layout (config load anchor); refusing blind patch")
+          s = s.replace(anchor_call, replacement_call, 1)
+          p.write_text(s)
+          print("PASS: Xop native shell patched for ALVSIA sealed protector config (ALVCFG1)")
+          PY
           chmod +x "$XOP/gradlew"
           (cd "$XOP" && bash "$GITHUB_WORKSPACE/tools/run_gradle_with_retry.sh" ./gradlew --no-daemon :packer:jar exportShellFiles)
           PACKER=$(find "$XOP/packer/build/libs" -maxdepth 1 -type f -name 'protector-packer-*.jar' ! -name '*-sources.jar' | head -n 1)
           test -s "$PACKER"
           # Xop PAS1 asset encryption is enabled; Chaquopy app.imy and engine licenses are excluded by the patched packer.
-          java -jar "$PACKER" "$RUNNER_TEMP/alvsia-xop-input.apk" -o "$RUNNER_TEMP/alvsia-xop-candidate.apk" --shell-dir "$XOP/executable/shell-files" --profile industry --protect-so --encrypt-assets --detect-proxy --so-decrypt-mode lazy
+          # ALVSIA-VMP-8C (coverage): round 4 (head b0f4a032) hollowed only
+          # the app package -- 194 methods, code.bin 94,958 byte -- because
+          # --profile industry hollows nothing by itself and the allowlist
+          # was Lcom/alvsia/pro/ only. App source is small (~360 fun decls
+          # across tool/sec/panel/ui/media/asset/root) and CANNOT reach the
+          # 1 MB P0 floor on its own: the missing ~905 KB must come from
+          # libraries already inside classes.dex. v103's 4,030,221-byte
+          # code.bin is recorded only as a number (tools/p0_release_gate.py);
+          # no v103 packer flags survive in git history, so it cannot be
+          # reproduced from app code alone -- it necessarily included
+          # library methods (and/or a non-minified DEX).
+          #
+          # Round 5 scope (allowlist extension, profile stays industry):
+          # --hollow-prefix is an allowlist (ProtectPolicy.shouldHollow):
+          #   * matches are hollowed except Android components (profile !=
+          #     MAX), the protector shell (Lcom/yqsh/protector/), R and
+          #     BuildConfig; <init>/<clinit> are never hollowed (extractOne).
+          #   * NOTE: adding --profile aggressive would NOT widen this --
+          #     with an allowlist present the profile only controls the
+          #     component skip. Aggressive without allowlist hollows only
+          #     app + Chaquopy + unluac (kotlin/okhttp/androidx are all in
+          #     its COMMON_SDK_SKIP) and would still fall short of 1 MB.
+          #   * --true-vmp-prefix is a plain prefix match with NO skip
+          #     lists (not even components); PVM2 admission failures fall
+          #     back to hollow ONLY when the same prefix is also a
+          #     hollow-prefix, so every true-vmp-prefix below is paired.
+          # New prefixes and why (post-R8 estimates, see NOTE_COVERAGE.md):
+          #   Lokhttp3/ + Lokio/        OkHttp 4.12 + Okio, ~700-1,400
+          #     methods -> ~165-330 KB hollow; true-VMP where PVM2 admits.
+          #   Lcom/chaquo/python/      Chaquopy Java runtime, ~200-600
+          #     methods -> ~50-140 KB hollow. Hollow ONLY (no true-VMP):
+          #     it is the JNI bridge libchaquopy_java.so calls into, and
+          #     PVM2 on that hot path is the riskiest true-VMP target.
+          #     Chaquopy is NOT in the packer's COMMON_SDK_SKIP, so
+          #     --profile aggressive would hollow it too -- no packer-side
+          #     Chaquopy exclusion exists for DEX (only assets/chaquopy
+          #     and the chaquopy .so files are excluded elsewhere).
+          #   Lunluac/                 unluac_pro.jar, 155 classes verified
+          #     in-repo, ~600-1,200 methods -> ~140-285 KB hollow.
+          #   NOT added this round: Lkotlin/ + Lkotlinx/ (stdlib +
+          #     coroutines, ~565 KB-1.16 MB hollow) and Landroidx/ (Compose,
+          #     ~1.2-2.4 MB hollow) -- both are escalation levers if this
+          #     round still lands under 1 MB; see NOTE_COVERAGE.md.
+          # Guard below is UNCHANGED: vmp_lru must be 256 and code.bin
+          # >= 1,000,000 byte. The vmp_lru=256 PackerMain patch above is
+          # also unchanged.
+          # NetGuard leaf pins: --pin-certs feeds tools/netguard-pins.txt
+          # (leaf SHA-256 hex, one per line) into assets/protector/netguard.json.
+          # The packer fails the build if the file is missing or a line is
+          # not 64 hex; do NOT paste the base64 SPKI pins from the NSC here.
+          java -jar "$PACKER" "$RUNNER_TEMP/alvsia-xop-input.apk" -o "$RUNNER_TEMP/alvsia-xop-candidate.apk" --shell-dir "$XOP/executable/shell-files" --profile industry --protect-so --encrypt-assets --detect-proxy --so-decrypt-mode lazy --pin-certs "$GITHUB_WORKSPACE/tools/netguard-pins.txt" \
+            --hollow-prefix Lcom/alvsia/pro/ \
+            --hollow-prefix Lokhttp3/ \
+            --hollow-prefix Lokio/ \
+            --hollow-prefix Lcom/chaquo/python/ \
+            --hollow-prefix Lunluac/ \
+            --true-vmp-prefix Lcom/alvsia/pro/sec/ \
+            --true-vmp-prefix Lcom/alvsia/pro/panel/ \
+            --true-vmp-prefix Lokhttp3/ \
+            --true-vmp-prefix Lunluac/
           test -s "$RUNNER_TEMP/alvsia-xop-candidate.apk"
+          # ALVSIA-VMP-8B: fail fast if the pack produced a VMP-off candidate.
+          # The P0 gate stays the authoritative check on the final signed APK;
+          # this only surfaces the failure at the pack step instead of step 17.
+          # ALVSIA-VMP-8C: threshold UNCHANGED (vmp_lru=256, code.bin >=
+          # 1,000,000 byte). If this round fails, read the pack log lines
+          # "Hollowed classes.dex methods=", "PVM2 admission:" and
+          # "PVM2 skip reasons:" before changing scope -- they show exactly
+          # how many methods each prefix contributed and why PVM2 rejected
+          # the rest (too_many_regs / try_catch / unsupported_opcode).
+          python3 - "$RUNNER_TEMP/alvsia-xop-candidate.apk" "$RUNNER_TEMP/alvsia-xop-input.apk" <<'PY'
+          import json, sys, zipfile
+          sys.path.insert(0, "tools")
+          from protector_config_crypto import cert_sha256_hex_from_apk, open_config
+          candidate, input_apk = sys.argv[1], sys.argv[2]
+          # ALVSIA-CFG-11: the config ships sealed; open it with the key
+          # derived from the packer input APK's signing certificate (the
+          # candidate itself is unsigned at this point).
+          cert = cert_sha256_hex_from_apk(input_apk)
+          with zipfile.ZipFile(candidate) as z:
+              cfg = json.loads(open_config(z.read("assets/protector/config.json"), cert))
+              size = z.getinfo("assets/protector/code.bin").file_size
+          print("pack vmp_lru=%s code.bin=%d byte" % (cfg.get("vmp_lru"), size))
+          if cfg.get("vmp_lru") == 32 or size < 1_000_000:
+              raise SystemExit("ERROR: XOP pack produced VMP-off candidate "
+                               "(vmp_lru=%s, code.bin=%d byte); refusing to sign"
+                               % (cfg.get("vmp_lru"), size))
+          print("PACK VMP CHECK: PASS")
+          PY
           python3 tools/prepare_xop_final.py "$RUNNER_TEMP/alvsia-xop-input.apk" "$RUNNER_TEMP/alvsia-xop-candidate.apk"
+
+      - name: Write post-pack DEX attestation (fail-closed)
+        run: |
+          set -euo pipefail
+          # Phase 9: BuildConfig.DEX_SHA256 is baked into the business DEX
+          # before the XOP pack, so it can never describe the shipped shell
+          # DEX. Record the FINAL shell-DEX hashes in a separate asset
+          # (assets/protector/dex_attestation.json) AFTER the pack and
+          # BEFORE final signing — signing never changes DEX bytes, so the
+          # values stay valid. DexGuardian verifies them at runtime when
+          # the asset exists; the P0 gate verifies them in CI.
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          targets = [tmp / "alvsia-xop-candidate.apk", tmp / "xopprotector.apk"]
+          done = []
+          for apk_path in targets:
+              if not apk_path.is_file():
+                  continue
+              with zipfile.ZipFile(apk_path) as z:
+                  names = set(z.namelist())
+                  if "assets/protector/dex_attestation.json" in names:
+                      raise SystemExit("ERROR: dex_attestation.json already present in %s; refusing to duplicate" % apk_path)
+                  for dex in ("classes.dex", "classes2.dex"):
+                      if dex not in names:
+                          raise SystemExit("ERROR: %s missing from %s" % (dex, apk_path))
+                  attestation = {
+                      "schema": 1,
+                      "dex_count": 2,
+                      "classes.dex": hashlib.sha256(z.read("classes.dex")).hexdigest(),
+                      "classes2.dex": hashlib.sha256(z.read("classes2.dex")).hexdigest(),
+                  }
+              # Append-only: existing entries (incl. stored .so files) are untouched.
+              with zipfile.ZipFile(apk_path, "a", zipfile.ZIP_DEFLATED) as z:
+                  z.writestr("assets/protector/dex_attestation.json", json.dumps(attestation, sort_keys=True).encode())
+              print("DEX_ATTESTATION %s classes.dex=%s... classes2.dex=%s..." % (apk_path.name, attestation["classes.dex"][:16], attestation["classes2.dex"][:16]))
+              done.append(apk_path.name)
+          if not done:
+              raise SystemExit("ERROR: no XOP candidate APK found for DEX attestation")
+          PY
 
       - name: Sign final XOP APK and verify
         env:
@@ -233,6 +681,7 @@ jobs:
           CM_KEYSTORE_PASSWORD: ${{ secrets.CM_KEYSTORE_PASSWORD }}
           CM_KEY_ALIAS: ${{ secrets.CM_KEY_ALIAS }}
           CM_KEY_PASSWORD: ${{ secrets.CM_KEY_PASSWORD }}
+          ALVSIA_EXPECTED_SIGNER_SHA256: ${{ vars.ALVSIA_EXPECTED_SIGNER_SHA256 }}
         run: |
           set -euo pipefail
           KS="$RUNNER_TEMP/alvsia-release.jks"
@@ -244,23 +693,27 @@ jobs:
           else echo "ERROR: no signing keystore secret is available"; exit 1; fi
           export KSPASS KEYPASS
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
-          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -type f -name zipalign | sort -V | tail -n 1)
-          "$ZIPALIGN" -p 4 "$RUNNER_TEMP/xopprotector.apk" "$RUNNER_TEMP/alvsia-xop-aligned.apk" 2>/dev/null || true
           INPUT="$RUNNER_TEMP/alvsia-xop-candidate.apk"
-          if [ ! -s "$INPUT" ]; then INPUT="$RUNNER_TEMP/xopprotector.apk"; fi
           test -s "$INPUT"
-          "$APKSIGNER" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass env:KSPASS --key-pass env:KEYPASS --out validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk "$INPUT"
-          "$APKSIGNER" verify --verbose --print-certs validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk
-          python3 tools/audit_release_apk.py validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk
-          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk
+          "$APKSIGNER" sign --ks "$KS" --ks-key-alias "$ALIAS" --ks-pass env:KSPASS --key-pass env:KEYPASS --out validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk "$INPUT"
+          "$APKSIGNER" verify --verbose --print-certs validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
+          python3 tools/audit_release_apk.py validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
+          sha256sum validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
+
+      - name: P0 release gate (versionCode, signer, VMP)
+        env:
+          ALVSIA_EXPECTED_SIGNER_SHA256: ${{ vars.ALVSIA_EXPECTED_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          python3 tools/p0_release_gate.py validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
 
       - name: Upload final APK and audit
         uses: actions/upload-artifact@v4
         with:
-          name: ALVSIA_SMART_PREMIUM_6.0.0-final-xop-signed
+          name: ALVSIA_SMART_PREMIUM_6.0.4-final-xop-signed
           path: |
-            validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0_unsigned.apk
-            validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk
+            validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4_unsigned.apk
+            validation-artifacts/ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk
             release_security_audit.txt
           if-no-files-found: error
 

@@ -204,6 +204,7 @@ def protect_source(source: str, profile: ProtectionProfile | str = "balanced") -
     counter = 0
     out = []
     depth = 0
+    brace_depth = 0
 
     def fresh() -> str:
         nonlocal counter
@@ -226,30 +227,41 @@ def protect_source(source: str, profile: ProtectionProfile | str = "balanced") -
         kind, value = tokens[i]
 
         if kind == "ident" and value == "local" and profile.rename_locals:
-            out.append((kind, value))
             j = _next_significant(tokens, i)
-            declaration_indices = []
             if j is not None and tokens[j] == ("ident", "function"):
-                j = _next_significant(tokens, j)
-                if j is not None and tokens[j][0] == "ident":
-                    declaration_indices.append(j)
-            else:
-                while j is not None:
-                    tk, tv = tokens[j]
-                    if tk != "ident":
-                        break
-                    declaration_indices.append(j)
-                    k = _next_significant(tokens, j)
-                    if k is None or tokens[k][1] != ",":
-                        break
-                    j = _next_significant(tokens, k)
+                # Register the function name, but let the main loop process
+                # the `function` token itself so parameters are renamed and
+                # the function scope depth is entered. Consuming the token
+                # here previously left parameters (and scope) untouched.
+                name_index = _next_significant(tokens, j)
+                if name_index is not None and tokens[name_index][0] == "ident":
+                    name = tokens[name_index][1]
+                    if name not in KEYWORDS:
+                        active.setdefault(depth, {})[name] = fresh()
+                out.append((kind, value))
+                i += 1
+                continue
+            out.append((kind, value))
+            declaration_indices = []
+            while j is not None:
+                tk, tv = tokens[j]
+                if tk != "ident":
+                    break
+                declaration_indices.append(j)
+                k = _next_significant(tokens, j)
+                if k is None or tokens[k][1] != ",":
+                    break
+                j = _next_significant(tokens, k)
             if declaration_indices:
                 last_decl = declaration_indices[-1]
                 declared_by_index = {}
                 for di in declaration_indices:
                     name = tokens[di][1]
                     if name not in KEYWORDS:
-                        declared_by_index[di] = active.setdefault(depth, {}).setdefault(name, fresh())
+                        # A redeclaration shadows the previous binding, so it
+                        # always gets a fresh alias.
+                        declared_by_index[di] = fresh()
+                        active.setdefault(depth, {})[name] = declared_by_index[di]
                 for k in range(i + 1, last_decl + 1):
                     tk, tv = tokens[k]
                     if k in declared_by_index:
@@ -274,7 +286,15 @@ def protect_source(source: str, profile: ProtectionProfile | str = "balanced") -
             replacement = resolve(value)
             if replacement:
                 prev = _significant(tokens, i)
-                if prev is None or tokens[prev][1] not in (".", ":"):
+                nxt = _next_significant(tokens, i)
+                # Table-constructor keys ({ value = value }) are field
+                # names, not variable references: never rename the key.
+                is_table_key = (
+                    brace_depth > 0
+                    and prev is not None and tokens[prev][1] in ("{", ",", ";")
+                    and nxt is not None and tokens[nxt][1] == "="
+                )
+                if not is_table_key and (prev is None or tokens[prev][1] not in (".", ":")):
                     value = replacement
 
         if kind == "string" and profile.encode_strings:
@@ -286,6 +306,10 @@ def protect_source(source: str, profile: ProtectionProfile | str = "balanced") -
 
         out.append((kind, value))
 
+        if value == "{":
+            brace_depth += 1
+        elif value == "}":
+            brace_depth = max(0, brace_depth - 1)
         if kind == "ident":
             if value in ("end", "until"):
                 active.pop(depth, None)

@@ -18,7 +18,11 @@ class SharedWorkspaceHandoffTests(unittest.TestCase):
         main = (ROOT / "app/src/main/java/com/alvsia/pro/MainActivity.kt").read_text(encoding="utf-8")
         tool = (ROOT / "app/src/main/java/com/alvsia/pro/ui/tool/ToolWorkspaceScreen.kt").read_text(encoding="utf-8")
         self.assertIn('QuickAction("OUTPUTS"', home)
-        self.assertIn('onWorkspace = { screen = "output" }', main)
+        # Phase 9/10 menu patch: the dashboard workspace shortcut also resets
+        # outputReturnScreen so Back from the output browser returns home
+        # (it could otherwise still point at "submenu" from an earlier
+        # native-screen navigation). The destination is unchanged.
+        self.assertIn('onWorkspace = { outputReturnScreen = "home"; screen = "output" }', main)
         self.assertIn("pendingInputUri = uri", main)
         self.assertIn("initialUri = pendingInputUri", main)
         self.assertIn("LaunchedEffect(initialUri)", tool)

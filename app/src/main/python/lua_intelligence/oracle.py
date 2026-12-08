@@ -153,6 +153,16 @@ def semantic_signature(path: Path) -> dict:
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
+                # The strong protection profile rewrites a string literal as
+                # string.char(<bytes>). Normalize that encoding back to one
+                # string literal so the differential compares semantics, not
+                # the encoding: otherwise every encoded string also appears
+                # as extra identifiers, a call and numeric literals.
+                line = re.sub(
+                    r"string\s*\.\s*char\s*\(\s*[0-9]+(?:\s*,\s*[0-9]+)*\s*\)",
+                    '"x"',  # one identifier token, like any string body
+                    line,
+                )
                 # Strip comments only for the structural token stream; strings
                 # remain tokens so string-bearing candidates are distinguishable.
                 tokens = re.findall(

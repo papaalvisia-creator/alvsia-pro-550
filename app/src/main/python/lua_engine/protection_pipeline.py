@@ -69,13 +69,20 @@ def protect_file(
                 "validation": validation,
             }
         differential = differential_validate(source, probe)
+        # Expose the reconstructed markers at the top level as well as the
+        # nested original/reconstructed signatures, so callers do not need
+        # to know the oracle's internal layout.
+        differential_details = {
+            **differential.details.get("reconstructed", {}),
+            **differential.details,
+        }
         if not differential.ok:
             return {
                 "ok": False,
                 "error": "protected output failed semantic differential validation",
                 "profile": profile,
                 "validation": validation,
-                "differential": differential.details,
+                "differential": differential_details,
             }
 
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -103,5 +110,5 @@ def protect_file(
         "input_size": len(raw),
         "output_size": destination.stat().st_size,
         "validation": validation,
-        "differential": differential.details,
+        "differential": differential_details,
     }

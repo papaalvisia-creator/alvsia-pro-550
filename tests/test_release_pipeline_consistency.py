@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for ALVSIA 6.0.0 release identity and Xop fail-closed behavior."""
+"""Regression checks for ALVSIA 6.0.4 release identity and Xop fail-closed behavior."""
 from pathlib import Path
 import re
 
@@ -21,7 +21,7 @@ name_match = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
 if not code_match or not name_match:
     raise SystemExit("FAIL: Gradle release identity cannot be parsed")
 version_code, version_name = code_match.group(1), name_match.group(1)
-if (version_code, version_name) != ("100", "6.0.0-smart-premium"):
+if (version_code, version_name) != ("104", "6.0.4-smart-premium"):
     raise SystemExit(f"FAIL: unexpected Gradle identity {(version_code, version_name)!r}")
 
 expected_badging = (
@@ -75,14 +75,31 @@ if any(flag not in codemagic for flag in ("--profile industry", "--protect-so", 
     raise SystemExit("FAIL: CodeMagic Xop security options are incomplete")
 if any(flag not in final_workflow for flag in ("--profile industry", "--protect-so", "--detect-proxy", "--so-decrypt-mode lazy")):
     raise SystemExit("FAIL: GitHub Xop security options are incomplete")
+# NOTE (Phase 8b, VMP regression): --profile industry alone hollows nothing on
+# XopProtector 0.7.x (encrypt-first default) and the auto True-VMP token rules
+# match no R8-obfuscated app class, so the 6.0.4 pack shipped an empty
+# code.bin with vmp_lru=32. The workflow must keep the app-package hollow /
+# True-VMP prefixes and the in-workflow PackerMain vmp_lru patch, or the P0
+# gate will fail again at vmp_lru/code.bin.
+if any(flag not in final_workflow for flag in ("--hollow-prefix Lcom/alvsia/pro/", "--true-vmp-prefix Lcom/alvsia/pro/sec/", "--true-vmp-prefix Lcom/alvsia/pro/panel/")):
+    raise SystemExit("FAIL: GitHub Xop VMP prefixes are missing (empty code.bin regression)")
+if "ALVSIA-VMP-8B" not in final_workflow or "vmpLruTotal" not in final_workflow:
+    raise SystemExit("FAIL: GitHub Xop vmp_lru packer patch is missing (vmp_lru stays 32)")
 if "--profile industry" not in codemagic or "--protect-so" not in codemagic:
     raise SystemExit("FAIL: expected XopProtector profile/SO protection is not configured")
 
-if "ALVSIA_SMART_PREMIUM_6.0.0-xop-signed.apk" not in final_workflow:
-    raise SystemExit("FAIL: GitHub final workflow does not publish the 6.0.0 Xop artifact")
+# NOTE (Phase 8): the final workflow now publishes 6.0.4-named artifacts
+# (commit 91bc631e: ALVSIA_SMART_PREMIUM_6.0.4-xop-signed.apk, upload-artifact
+# ALVSIA_SMART_PREMIUM_6.0.4-final-xop-signed). The expected artifact name is
+# derived from the Gradle versionName above, so the check stays in step with
+# the release identity instead of pinning a stale version.
+xop_version = version_name.split("-")[0]  # "6.0.4" from "6.0.4-smart-premium"
+expected_xop_artifact = f"ALVSIA_SMART_PREMIUM_{xop_version}-xop-signed.apk"
+if expected_xop_artifact not in final_workflow:
+    raise SystemExit(f"FAIL: GitHub final workflow does not publish the {xop_version} Xop artifact")
 if "python3 tools/prepare_xop_final.py" not in final_workflow:
     raise SystemExit("FAIL: Xop native provenance normalization is missing")
-if "6.0.0-smart-premium" not in readme or "Version code | 100" not in readme:
+if "6.0.4-smart-premium" not in readme or "Version code | 104" not in readme:
     raise SystemExit("FAIL: README release identity differs from Gradle")
 
 if '"META-INF/*.version"' not in gradle or '"**/META-INF/*.version"' not in gradle:

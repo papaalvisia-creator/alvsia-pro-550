@@ -49,9 +49,48 @@ required_modules = {
 }
 script_modules = set(re.findall(r'"([^"]+\.py)"', seal_script.split("MODULES = (",1)[-1].split(")",1)[0]))
 loader_modules = set(re.findall(r'"([^"]+)":', loader.split("_MAP = {", 1)[-1].split("}", 1)[0]))
+# Phase 11: the remaining 23 plain modules. They live in a SEPARATE tuple by
+# design (MODULES must stay exactly the 28 reviewed modules), are served
+# through the sealed_loader meta-path finder, and the two package anchors
+# (lua_engine, lua_intelligence) are package specs, not plain submodules.
+required_extra_modules = {
+    "alvsia_reference_tools.py", "archive_engine.py",
+    "lua_engine/__init__.py", "lua_engine/protector_registry.py",
+    "lua_intelligence/__init__.py", "lua_intelligence/candidates.py",
+    "lua_intelligence/core.py", "lua_intelligence/fingerprint.py",
+    "lua_intelligence/fusion.py", "lua_intelligence/ir.py",
+    "lua_intelligence/knowledge.py", "lua_intelligence/layers.py",
+    "lua_intelligence/model.py", "lua_intelligence/oracle.py",
+    "lua_intelligence/structure.py",
+    "lua_recovery_proof.py", "module_adapters.py",
+    "smart_archive_engine.py", "smart_archive_lua_engine.py",
+    "smart_data_engine.py", "smart_lua_engine.py",
+    "smart_pak_lua_engine.py", "smart_premium_source_fusion.py",
+}
+expected_extra_loader = {
+    "alvsia_reference_tools", "archive_engine",
+    "lua_engine", "lua_engine.protector_registry",
+    "lua_intelligence", "lua_intelligence.candidates",
+    "lua_intelligence.core", "lua_intelligence.fingerprint",
+    "lua_intelligence.fusion", "lua_intelligence.ir",
+    "lua_intelligence.knowledge", "lua_intelligence.layers",
+    "lua_intelligence.model", "lua_intelligence.oracle",
+    "lua_intelligence.structure",
+    "lua_recovery_proof", "module_adapters",
+    "smart_archive_engine", "smart_archive_lua_engine",
+    "smart_data_engine", "smart_lua_engine",
+    "smart_pak_lua_engine", "smart_premium_source_fusion",
+}
+extra_modules = set(re.findall(r'"([^"]+\.py)"', seal_script.split("EXTRA_MODULES = (",1)[-1].split(")",1)[0]))
+if extra_modules != required_extra_modules:
+    fail.append("seal script extra inventory must be exactly the 23 remaining plain modules: missing=" +
+                ", ".join(sorted(required_extra_modules - extra_modules)) + "; unexpected=" +
+                ", ".join(sorted(extra_modules - required_extra_modules)))
+if extra_modules & script_modules:
+    fail.append("extra modules must not also appear in the protected MODULES inventory")
 if required_modules - script_modules:
     fail.append("Python seal script misses modules: " + ", ".join(sorted(required_modules - script_modules)))
-expected_loader = {p[:-3].replace("/", ".") for p in required_modules}
+expected_loader = {p[:-3].replace("/", ".") for p in required_modules} | expected_extra_loader
 if expected_loader - loader_modules:
     fail.append("sealed loader map misses modules: " + ", ".join(sorted(expected_loader - loader_modules)))
 if script_modules - required_modules:
@@ -62,6 +101,38 @@ if loader_modules != expected_loader:
                 ", ".join(sorted(loader_modules - expected_loader)))
 if script_modules != required_modules:
     fail.append("seal script inventory differs from required module inventory")
+# Phase 9: the bootstrap itself is sealed. BOOTSTRAP_MODULES is a separate
+# tuple by design (it must not join MODULES above), and the two bootstrap
+# blobs must be listed in the APK audit's sealed inventory.
+bootstrap_modules = set(re.findall(r'"([^"]+\.py)"', seal_script.split("BOOTSTRAP_MODULES = (",1)[-1].split(")",1)[0]))
+if bootstrap_modules != {"alvsia_bridge.py", "sealed_loader.py"}:
+    fail.append("seal script bootstrap inventory must be exactly alvsia_bridge.py + sealed_loader.py")
+if bootstrap_modules & script_modules:
+    fail.append("bootstrap modules must not also appear in the protected MODULES inventory")
+if extra_modules & bootstrap_modules:
+    fail.append("extra modules must not also appear in the bootstrap inventory")
+for rel in ("alvsia_bridge", "sealed_loader"):
+    if f'"{rel}.alv"' not in audit_script:
+        fail.append("APK audit misses sealed bootstrap payload: " + rel + ".alv")
+if "SealedPayloadStore" not in loader or "pkgutil.get_data" in loader:
+    fail.append("sealed loader must fetch blobs through SealedPayloadStore, not pkgutil.get_data")
+if "ensureSealedBootstrap" not in read(JAVA / "tool/PythonBridgeRunner.kt"):
+    fail.append("Kotlin bridge runner must bootstrap the sealed bridge/loader before first use")
+# Phase 11: every extra module must be served by the finder and listed in
+# the APK audit, its source must exist in the tree, and the two package
+# anchors must be package specs.
+if expected_extra_loader - loader_modules:
+    fail.append("sealed loader map misses extra modules: " + ", ".join(sorted(expected_extra_loader - loader_modules)))
+for rel in required_extra_modules:
+    blob = rel[:-3].replace("/", "_") + ".alv"
+    if f'"{blob}"' not in audit_script:
+        fail.append("APK audit misses sealed extra payload: " + blob)
+    if not (PY / rel).is_file():
+        fail.append("extra source missing from developer/test tree: " + rel)
+if '"lua_engine": "lua_engine___init__.alv"' not in loader or '"lua_intelligence": "lua_intelligence___init__.alv"' not in loader:
+    fail.append("sealed loader must serve the lua_engine/lua_intelligence package anchors")
+if "is_package" not in loader or "_PACKAGES" not in loader:
+    fail.append("sealed loader must return package specs for sealed package anchors")
 for rel in required_modules:
     if not (PY / rel).is_file():
         fail.append("protected source missing from developer/test tree: " + rel)
@@ -242,7 +313,7 @@ if fail:
     print("\n".join("- " + x for x in fail))
     sys.exit(1)
 print("SECURITY SOURCE CHECK: PASS")
-print(f"- protected Python modules scheduled for sealing: {len(required_modules)}")
+print(f"- protected Python modules scheduled for sealing: {len(required_modules)} + {len(required_extra_modules)} extra (Phase 11)")
 print("- AES-GCM decryption in Kotlin/native bridge; seed and cert digest not exposed to Python")
 print("- New-panel TLS CA/hostname validation with leaf + ZeroSSL + Sectigo SPKI pins; SessionGate HMAC/TTL, R8, VCS stripping checked")
 print("- CodeMagic release restricted to main; APK audit required")

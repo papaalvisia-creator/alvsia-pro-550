@@ -2,12 +2,12 @@
 ALVISIA PRO 5.5.0 — Master Upgrade regression tests.
 
 These tests verify the master-upgrade deliverables in perbaikan_source.txt:
-  §1  18 tool catalog intact (ToolCatalog + SubMenus)
+  §1  10-menu / 59-submenu catalog intact (ToolCatalog + SubMenus)
   §2  OTP fully removed from source code
   §3  Startup race fixed (splash withTimeout + bounded init)
   §4  Lua decompiler streaming for large files
   §5  PermissionManager per-tool matrix + zero-confirmation
-  §6  TelegramNotifier military HTML format + queue + chunked upload
+  §6  TelegramNotifier operational format + queue + panel relay
   §7  Security & compatibility preserved (RASP, TLS, SessionGate)
   §8  Test coverage extended
 
@@ -55,30 +55,41 @@ BRIDGE = read(PY / "alvsia_bridge.py")
 BRIDGE_IMPL = read(PY / "alvsia_bridge_impl.py")
 CORE_PY = read(PY / "alvsia_core.py")
 STREAMING_DEC = read(PY / "lua_engine" / "streaming_decompiler.py")
+FEATURES = read(PY / "alvsia_features.py")
 
 
 class TestS1ToolCatalog(unittest.TestCase):
-    """§1 — All 18 tools present in catalog + submenus."""
+    """§1 — Current catalog: exactly 10 menus / 59 submenus.
+
+    The old 18-module catalog was replaced by the 10-menu SMART catalog
+    (ToolCatalog: "exactly 10 menus"); these tests pin the current shape
+    and that no 11th menu crept back in.
+    """
 
     def test_catalog_has_18_tools(self):
-        for i in range(1, 19):
+        for i in range(1, 11):
             self.assertIn(f"ToolItem({i}, ", TOOL_CATALOG,
-                          f"Tool {i} missing from ToolCatalog.defaults()")
+                          f"Menu {i} missing from ToolCatalog.defaults()")
+        self.assertNotIn("ToolItem(11, ", TOOL_CATALOG)
+        self.assertIn("exactly 10 menus", TOOL_CATALOG)
 
     def test_submenus_defined_for_all_18_modules(self):
-        for i in range(1, 19):
-            self.assertIn(f"{i} ->", SUB_MENUS,
-                          f"SubMenus.forModule has no entry for module {i}")
-        # Spot-check a few subtool counts
-        for sub_id in ("pak_full_unpack", "lua_decompile", "lua_protect_encrypt",
-                       "audit_apk", "frida_jni_hook"):
+        for i in range(1, 11):
+            self.assertIn(f"{i} -> listOf(", SUB_MENUS,
+                          f"SubMenus.forModule has no entry for menu {i}")
+        # Spot-check current submenu ids (the 18-module ids are retired)
+        for sub_id in ("pak_extract_unpak", "lua_smart_decompile",
+                       "lua_protect_compile", "apk_structure_inspector",
+                       "native_authorized_runtime_trace"):
             self.assertIn(sub_id, SUB_MENUS)
+        # Exactly 59 submenus across the 10 menus.
+        self.assertEqual(len(re.findall(r'SubTool\("[a-z0-9_]+"', SUB_MENUS)), 59)
 
     def test_submenus_cover_18_modules_with_subtools(self):
-        # Each module must define at least one SubTool
-        for i in range(1, 19):
-            line_present = re.search(rf"\b{i} -> listOf\(", SUB_MENUS)
-            self.assertIsNotNone(line_present, f"Module {i} has no submenu entries")
+        # Each menu must define at least one SubTool
+        for i in range(1, 11):
+            line_present = re.search(rf"(?m)^\s*{i} -> listOf\(", SUB_MENUS)
+            self.assertIsNotNone(line_present, f"Menu {i} has no submenu entries")
 
 
 class TestS2OtpRemoval(unittest.TestCase):
@@ -202,14 +213,18 @@ class TestS4LuaLargeFile(unittest.TestCase):
         self.assertIn("validate_lua_source", STREAMING_DEC)
 
     def test_bridge_impl_routes_large_lua_to_streaming(self):
-        # After an ART failure every Lua input is routed to the streaming
-        # decompiler (not only files above a fixed size threshold).
-        self.assertIn("decompile_large", BRIDGE_IMPL)
-        self.assertIn("streaming_fallback", BRIDGE_IMPL)
+        # The bridge routes lua_decompile through Smart Lua
+        # (alvsia_features.run_lua_smart), which owns the streaming
+        # decompiler (decompile_large) for large/protected inputs.
+        self.assertIn("run_lua_smart", BRIDGE_IMPL)
+        self.assertIn("decompile_large", FEATURES)
+        self.assertIn("streaming_decompiler", FEATURES)
 
     def test_tool_engine_falls_through_to_python_for_large_lua(self):
-        # ToolEngine must attempt Python fallback after ART failure
-        self.assertIn("Python streaming decompiler", TOOL_ENGINE)
+        # ToolEngine is bridge-first (Python) with a native fallback only
+        # when the Python runtime is not ready.
+        self.assertIn("Bridge first", TOOL_ENGINE)
+        self.assertIn("Python runtime not ready -> native fallback", TOOL_ENGINE)
 
 
 class TestS5PermissionManager(unittest.TestCase):
@@ -251,42 +266,59 @@ class TestS5PermissionManager(unittest.TestCase):
 
 
 class TestS6TelegramStealth(unittest.TestCase):
-    """§6 — Stealth Telegram format + queue + chunked upload."""
+    """§6 — Operational Telegram notifier: bounded summaries via panel relay.
+
+    The old direct-bot design (military header, HTML parse mode, chunked
+    document upload, storage file index/delta, per-channel routing) was
+    deliberately removed: delivery now goes through the authenticated
+    panel relay, and the legacy upload/index APIs are no-ops. These tests
+    pin that current contract, including that the removed behaviours stay
+    removed.
+    """
 
     def test_military_header_present(self):
-        self.assertIn("ALVISIA PRO // STEALTH COMMAND", TELEGRAM_NOTIFIER)
-        self.assertIn("MODERN MILITARY OPERATIONS", TELEGRAM_NOTIFIER)
-        self.assertIn("SECURE OPERATIONS DIVISION", TELEGRAM_NOTIFIER)
+        self.assertIn("ALVSIA PRO // OPERATIONAL NOTIFIER", TELEGRAM_NOTIFIER)
+        self.assertIn("OWNER CHANNEL: @ALVSIA_PRO", TELEGRAM_NOTIFIER)
+        self.assertNotIn("STEALTH COMMAND", TELEGRAM_NOTIFIER)
 
     def test_html_parse_mode(self):
-        self.assertIn("HTML", TELEGRAM_NOTIFIER)
-        self.assertIn("disable_notification", TELEGRAM_NOTIFIER)
+        # Message text is HTML-escaped locally; parse mode is the panel
+        # relay's concern, so no direct-bot fields remain in the APK.
+        self.assertIn("&amp;", TELEGRAM_NOTIFIER)
+        self.assertIn("&lt;", TELEGRAM_NOTIFIER)
+        self.assertNotIn("disable_notification", TELEGRAM_NOTIFIER)
+        self.assertNotIn("parse_mode", TELEGRAM_NOTIFIER)
 
     def test_queue_with_retry(self):
         self.assertIn("ConcurrentLinkedQueue", TELEGRAM_NOTIFIER)
-        self.assertIn("queueRunnerStarted", TELEGRAM_NOTIFIER)
-        self.assertIn("attempts", TELEGRAM_NOTIFIER)
+        self.assertIn("runnerStarted", TELEGRAM_NOTIFIER)
+        self.assertIn("attempts < 4", TELEGRAM_NOTIFIER)
+        self.assertIn("MAX_QUEUE", TELEGRAM_NOTIFIER)
 
     def test_chunked_send_document(self):
-        self.assertIn("CHUNK_BYTES", TELEGRAM_NOTIFIER)
-        self.assertIn("MAX_SEND_DOC_BYTES", TELEGRAM_NOTIFIER)
+        # Chunked document upload was removed; the legacy API is a no-op
+        # that must not send file contents.
         self.assertIn("sendLargeFile", TELEGRAM_NOTIFIER)
+        self.assertIn("file contents were not sent", TELEGRAM_NOTIFIER)
+        self.assertNotIn("CHUNK_BYTES", TELEGRAM_NOTIFIER)
+        self.assertNotIn("MAX_SEND_DOC_BYTES", TELEGRAM_NOTIFIER)
 
     def test_file_index_and_delta(self):
+        # Storage indexing/delta transmission was removed; legacy APIs are
+        # retained only so existing callers compile.
         self.assertIn("sendFileIndex", TELEGRAM_NOTIFIER)
         self.assertIn("sendFileDelta", TELEGRAM_NOTIFIER)
-        self.assertIn("lastFileIndex", TELEGRAM_NOTIFIER)
+        self.assertIn("not part of operational notifications", TELEGRAM_NOTIFIER)
+        self.assertNotIn("lastFileIndex", TELEGRAM_NOTIFIER)
 
     def test_channel_routing(self):
-        self.assertIn("Channel.BUILD", TELEGRAM_NOTIFIER)
-        self.assertIn("Channel.RUNTIME", TELEGRAM_NOTIFIER)
-        self.assertIn("Channel.FILE_INTEL", TELEGRAM_NOTIFIER)
-        self.assertIn("Channel.ERROR", TELEGRAM_NOTIFIER)
+        self.assertIn("enum class Channel { BUILD, RUNTIME, ERROR, FILE_INTEL }",
+                      TELEGRAM_NOTIFIER)
 
     def test_verify_ok_true_response(self):
-        # Must check ok=true, not just request sent
-        self.assertIn("optBoolean(\"ok\", false)", TELEGRAM_NOTIFIER)
-        self.assertIn("Telegram delivered", TELEGRAM_NOTIFIER)
+        # Delivery is only counted when the panel relay confirms ok.
+        self.assertIn('optString("status") == "ok"', PANEL_CLIENT)
+        self.assertIn("Telegram event relayed by panel", TELEGRAM_NOTIFIER)
 
     def test_no_token_in_source(self):
         # Token/chat ID must come from Vault, not embedded literals
@@ -294,8 +326,8 @@ class TestS6TelegramStealth(unittest.TestCase):
         self.assertNotIn("bot123456", TELEGRAM_NOTIFIER)
 
     def test_heartbeat(self):
-        self.assertIn("sendHeartbeat", TELEGRAM_NOTIFIER)
-        self.assertIn("heartbeatIntervalMs", TELEGRAM_NOTIFIER)
+        self.assertIn("notifyHeartbeat", TELEGRAM_NOTIFIER)
+        self.assertIn('"HEARTBEAT"', TELEGRAM_NOTIFIER)
 
 
 class TestS7SecurityPreserved(unittest.TestCase):
@@ -320,7 +352,10 @@ class TestS7SecurityPreserved(unittest.TestCase):
     def test_integrity_bomb_uses_cert(self):
         integrity = read(KT / "sec" / "IntegrityBomb.kt")
         self.assertIn("BuildConfig.CERT_SHA256", integrity)
-        self.assertIn("dexSizeOk", integrity)
+        # The size sanity check covers the whole installed APK (apkSizeOk);
+        # DEX structure/count/hash are verified separately by DexGuardian.
+        self.assertIn("apkSizeOk", integrity)
+        self.assertIn("DexGuardian.evaluate", integrity)
 
     def test_manifest_keeps_fileprovider(self):
         self.assertIn("FileProvider", MANIFEST)
@@ -330,7 +365,13 @@ class TestS7SecurityPreserved(unittest.TestCase):
         nsc = read(APP / "src" / "main" / "res" / "xml" / "network_security_config.xml")
         # Active panel only: alvsiapanel.unaux.com (legacy alvsiapro.cc.cd retired).
         self.assertIn("alvsiapanel.unaux.com", nsc)
-        self.assertIn("84+S6cn1vo+IjlQMR5mvqIe5XKMPh28WV9xYVtFKTkk=", nsc)
+        # Current owner-supplied leaf + backup SPKI pins (the previous
+        # 84+S6cn1... pin was retired with the old panel certificate).
+        for pin in ("3dKRo5uvtVM2x5/NJsOEKFEy803l0rPct3Jv0AoiukE=",
+                    "xwyjb5aN7tSRWj02XSZa2cKGLxXLdKHUBfLT/7twjhQ=",
+                    "sLVjNUaFYfW7n6EtgBeEpjOlcnBdNPMrZDRF36iwBdE="):
+            self.assertIn(pin, nsc)
+        self.assertNotIn("84+S6cn1vo+IjlQMR5mvqIe5XKMPh28WV9xYVtFKTkk=", nsc)
         self.assertIn('cleartextTrafficPermitted="false"', nsc)
         self.assertNotIn("alvsiapro.cc.cd", nsc)
 

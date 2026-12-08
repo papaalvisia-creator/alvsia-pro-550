@@ -17,6 +17,26 @@ object Guard {
         "libnative_hook", "libandroid_inline_hook", "libhookprovider"
     )
 
+    /**
+     * Phase 9 — own-protector allowlist. XopProtector ships its own inline-hook
+     * engine as lib/arm64-v8a/libshadowhook.so (plus libprotector.so and the
+     * native RASP guard librasp_guard.so). Those libraries load from this
+     * app's own install directory, so a maps entry for them is the protector
+     * itself, not an attacker. A same-named library anywhere else (outside
+     * this app's install dir) is still reported.
+     */
+    private val OWN_PROTECTOR_LIBRARIES = setOf(
+        "libshadowhook.so", "libprotector.so", "librasp_guard.so"
+    )
+
+    /** True when [mappedName] is one of our own protector libraries in our own install dir. */
+    fun isOwnProtectorLibrary(mappedName: String): Boolean {
+        val lower = mappedName.lowercase()
+        val base = lower.substringAfterLast('/')
+        if (base !in OWN_PROTECTOR_LIBRARIES) return false
+        return "/com.alvsia.pro" in lower
+    }
+
     @Volatile var degraded: Boolean = false
     @Volatile private var _lastReason = ""
     val lastReason: String get() = _lastReason
@@ -84,6 +104,7 @@ object Guard {
                 val fields = line.trim().split(Regex("\\s+"), limit = 6)
                 if (fields.size < 2 || 'x' !in fields[1]) continue
                 val mappedName = fields.getOrNull(5)?.lowercase().orEmpty()
+                if (isOwnProtectorLibrary(mappedName)) continue
                 val hit = SOFT_HOOK_MARKERS.firstOrNull { it in mappedName }
                 if (hit != null) return "executable_hook_library:$hit"
             }

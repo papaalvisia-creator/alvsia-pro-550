@@ -83,6 +83,7 @@ object FridaProbe {
                 if (fields.size < 2 || 'x' !in fields[1]) continue
                 val mappedName = fields.getOrNull(5)?.lowercase().orEmpty()
                 if (mappedName.isBlank()) continue
+                if (Guard.isOwnProtectorLibrary(mappedName)) continue
                 HARD_MAP_MARKERS.filter { it in mappedName }.forEach { out += "maps:$it" }
                 SOFT_HOOK_LIBRARY_MARKERS.filter { it in mappedName }.forEach { out += "hooklib:$it" }
             }

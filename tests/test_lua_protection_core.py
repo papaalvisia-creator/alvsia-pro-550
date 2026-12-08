@@ -13,11 +13,19 @@ def test_strong_encodes_simple_string():
     assert '"hello"' not in out
 
 def test_local_scope_does_not_rename_global_after_block():
+    # Both x bindings are local: the inner one shadows the outer inside the
+    # block, and the return after the block must resolve to the OUTER alias
+    # (a different name from the inner one), never to the raw global x.
+    import re
     src = "local x = 1\ndo local x = 2 print(x) end\nreturn x\n"
     out = protect_source(src, "balanced")
-    assert "local _a" in out
-    assert "return x" in out
-    assert "print(_a" in out
+    outer = re.search(r"local (_a[0-9a-f]+)=1", out)
+    inner = re.search(r"do local (_a[0-9a-f]+)=2 print\((_a[0-9a-f]+)\)", out)
+    assert outer and inner, out
+    assert inner.group(1) != outer.group(1)
+    assert inner.group(2) == inner.group(1)
+    assert f"return {outer.group(1)}" in out
+    assert "return x" not in out
 
 def test_local_declaration_preserves_syntax_spacing():
     src = "local a, b = 1, 2\nreturn a + b\n"

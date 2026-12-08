@@ -6,7 +6,7 @@ import com.alvsia.pro.BuildConfig
 import java.io.File
 import java.security.MessageDigest
 
-data class IntegrityResult(val clean: Boolean, val reasons: List<String>)
+data class IntegrityResult(val clean: Boolean, val reasons: List<String>, val softReasons: List<String> = emptyList())
 
 object IntegrityBomb {
 
@@ -39,11 +39,15 @@ object IntegrityBomb {
         if (!dexReport.clean) {
             reasons += dexReport.reasons.map { "dex_$it" }
         }
+        // Soft DEX diagnostics (e.g. an XOP payload probe that could not be
+        // fully read) are reported but never hard-block: the native shell
+        // already verified the payload HMACs at load time.
+        val softReasons = dexReport.softReasons.map { "dex_$it" }
         // Work profiles / secondary Android users are legitimate environments.
         // Do not treat userId > 0 alone as APK compromise or hard-block the session.
 
         _lastReason = reasons.joinToString(",")
-        return IntegrityResult(clean = reasons.isEmpty(), reasons = reasons)
+        return IntegrityResult(clean = reasons.isEmpty(), reasons = reasons, softReasons = softReasons)
     }
 
     private fun certOk(ctx: Context): Boolean {

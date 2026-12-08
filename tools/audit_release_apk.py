@@ -10,7 +10,15 @@ import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from protector_config_crypto import (
+    CONFIG_MAGIC,
+    cert_sha256_hex_from_apk,
+    open_config,
+)
+
 EXPECTED_SEALED = {
+    "alvsia_bridge.alv",
     "alvsia_bridge_impl.alv",
     "alvsia_metadata.alv",
     "alvsia_private.alv",
@@ -39,15 +47,56 @@ EXPECTED_SEALED = {
     "lua_engine_protection.alv",
     "lua_engine_protection_pipeline.alv",
     "lua_engine_vm_deobfuscator.alv",
+    "sealed_loader.alv",
+    # Phase 11: the remaining 23 plain modules (53 sealed payloads total).
+    "alvsia_reference_tools.alv",
+    "archive_engine.alv",
+    "lua_engine___init__.alv",
+    "lua_engine_protector_registry.alv",
+    "lua_intelligence___init__.alv",
+    "lua_intelligence_candidates.alv",
+    "lua_intelligence_core.alv",
+    "lua_intelligence_fingerprint.alv",
+    "lua_intelligence_fusion.alv",
+    "lua_intelligence_ir.alv",
+    "lua_intelligence_knowledge.alv",
+    "lua_intelligence_layers.alv",
+    "lua_intelligence_model.alv",
+    "lua_intelligence_oracle.alv",
+    "lua_intelligence_structure.alv",
+    "lua_recovery_proof.alv",
+    "module_adapters.alv",
+    "smart_archive_engine.alv",
+    "smart_archive_lua_engine.alv",
+    "smart_data_engine.alv",
+    "smart_lua_engine.alv",
+    "smart_pak_lua_engine.alv",
+    "smart_premium_source_fusion.alv",
 }
 PROTECTED_MODULES = {
+    "alvsia_bridge", "sealed_loader", "sealed/__init__",
     "alvsia_bridge_impl", "alvsia_metadata", "alvsia_private", "alvsia_vm_protect", "alvsia_core", "alvsia_ultimate", "alvsia_ultimate_compat",
     "alvsia_features", "sm4_secret_registry", "pinned_http", "lua_engine/lua_decompiler_final",
     "lua_engine/lua_protector", "lua_engine/pattern_registry",
     "lua_output_validator", "lua_string_recover",
     "lua_engine/engine", "lua_engine/decompiler53", "lua_engine/bgmi", "lua_engine/t24",
     "lua_engine/luajit_decompiler", "lua_engine/container", "lua_engine/detector",
-    "lua_engine/multi_format", "lua_engine/streaming_decompiler", "lua_engine/orchestrator", "lua_engine/vm_deobfuscator",
+    "lua_engine/multi_format", "lua_engine/streaming_decompiler", "lua_engine/orchestrator",
+    "lua_engine/protection", "lua_engine/protection_pipeline", "lua_engine/vm_deobfuscator",
+    # Phase 11: the remaining 23 plain modules -- every Python source in the
+    # tree is now a protected module, so no plaintext .py/.pyc may ship at all.
+    "alvsia_reference_tools", "archive_engine",
+    "lua_engine/__init__", "lua_engine/protector_registry",
+    "lua_intelligence/__init__", "lua_intelligence/candidates",
+    "lua_intelligence/core", "lua_intelligence/fingerprint",
+    "lua_intelligence/fusion", "lua_intelligence/ir",
+    "lua_intelligence/knowledge", "lua_intelligence/layers",
+    "lua_intelligence/model", "lua_intelligence/oracle",
+    "lua_intelligence/structure",
+    "lua_recovery_proof", "module_adapters",
+    "smart_archive_engine", "smart_archive_lua_engine",
+    "smart_data_engine", "smart_lua_engine",
+    "smart_pak_lua_engine", "smart_premium_source_fusion",
 }
 SEAL_MAGIC = b"ALVSEAL2"
 ASSET_MAGIC = b"ALVSA1\x00"
@@ -131,13 +180,43 @@ def _manifest_declares_permission(data: bytes, permission: str) -> bool:
     return False
 
 
-def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report: list[str]) -> None:
+def _resolve_config_cert(apk: Path) -> str | None:
+    """Signing-cert hex for the sealed config key: explicit env var first,
+    else the first signer's certificate of the APK under audit. Returns None
+    when neither is available (caller fails closed)."""
+    env_cert = os.environ.get("ALVSIA_EXPECTED_SIGNER_SHA256", "").strip().lower()
+    if len(env_cert) == 64 and all(ch in "0123456789abcdef" for ch in env_cert):
+        return env_cert
+    try:
+        return cert_sha256_hex_from_apk(str(apk))
+    except ValueError:
+        return None
+
+
+def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report: list[str],
+                      cert_hex: str | None = None) -> None:
     """Validate Xop settings only after packaging; baseline absence is informational."""
     if config_bytes is None:
         if required:
             check(False, "Xop protector config packaged")
         else:
             report.append("INFO Xop protector config deferred to final XOP packaging")
+        return
+
+    # ALVSIA-CFG-11: the protector config ships sealed (ALVCFG1 envelope).
+    # Plaintext JSON in a packaged build means the seal step did not run.
+    if config_bytes[: len(CONFIG_MAGIC)] == CONFIG_MAGIC:
+        cert = cert_hex or os.environ.get("ALVSIA_EXPECTED_SIGNER_SHA256", "").strip().lower()
+        if not cert or len(cert) != 64:
+            check(False, "Xop protector config sealed but signing certificate is unknown; cannot verify")
+            return
+        try:
+            config_bytes = open_config(config_bytes, cert)
+        except Exception:
+            check(False, "Xop protector config sealed envelope failed authentication")
+            return
+    else:
+        check(False, "Xop protector config is still plaintext JSON (must be sealed)")
         return
 
     try:
@@ -183,7 +262,8 @@ def main() -> int:
             names = set(outer.namelist())
             xop_config_name = "assets/protector/config.json"
             config_bytes = outer.read(xop_config_name) if xop_config_name in names else None
-            _audit_xop_config(config_bytes, REQUIRE_XOP_PROVENANCE, check, report)
+            _audit_xop_config(config_bytes, REQUIRE_XOP_PROVENANCE, check, report,
+                              _resolve_config_cert(apk))
             version_metadata = sorted(
                 n for n in names
                 if n.startswith("META-INF/") and n.lower().endswith(".version")
@@ -341,37 +421,30 @@ def main() -> int:
                           "custom cipher/deobfuscator markers absent from plaintext code" if not exposed
                           else "plaintext protection markers exposed: " + ", ".join(exposed))
                     by_base = {Path(n).name: n for n in members}
-                    bridge_name = by_base.get("alvsia_bridge.py") or by_base.get("alvsia_bridge.pyc")
-                    bridge_bytes = inner.read(bridge_name) if bridge_name else b""
-                    # Xop may rewrite/instrument the bootstrap bridge while preserving
-                    # the sealed implementation boundary. Audit the final XOP APK by
-                    # structure rather than requiring the pre-XOP import spelling.
-                    xop_final = xop_config_name in names
-                    bridge_limit = 8192
-                    check(bool(bridge_bytes) and len(bridge_bytes) < bridge_limit,
-                          "bootstrap bridge is a bounded runtime stub" if not xop_final
-                          else "Xop-transformed bridge remains a bounded bootstrap stub")
-                    routing_markers = (b"if mid == 1", b"elif mid == 1", b"module_id == 1")
-                    check(not any(marker in bridge_bytes for marker in routing_markers),
-                          "tool routing is not shipped in plaintext bridge")
-                    auth_markers = (
-                        b"SessionGate", b"ALVSIA_APK_SESSION",
-                        b"ALVSIA_SEALED_RUNTIME", b"sealed_loader"
-                    )
-                    # Chaquopy/Xop can rewrite the bootstrap source during packaging.
-                    # Keep the security invariant semantic: the plaintext bridge must
-                    # remain bounded, must not contain direct module-id routing, and
-                    # must retain an authorization/sealed-runtime boundary. The exact
-                    # import spelling is not a stable packaging invariant.
-                    auth_present = any(marker in bridge_bytes for marker in auth_markers) or b"alvsia_bridge_impl" in bridge_bytes
-                    # Final Xop may transform the bootstrap and remove the literal
-                    # authorization strings. In that case the boundary is proven by
-                    # the sealed bridge implementation payload plus the sealed loader;
-                    # the bootstrap is still forbidden from containing direct routing.
+                    # Phase 9: the bootstrap bridge and the sealed loader ship
+                    # as ALVSEAL2 payloads, never as plaintext .py/.pyc. The
+                    # old "bounded plaintext stub" checks are gone on purpose:
+                    # a plaintext bridge must no longer exist at all. Plaintext
+                    # absence itself is enforced by the PROTECTED_MODULES loop
+                    # below (alvsia_bridge / sealed_loader / sealed/__init__).
+                    bootstrap_alv = ("alvsia_bridge.alv", "sealed_loader.alv")
+                    bootstrap_limit = {"alvsia_bridge.alv": 8192, "sealed_loader.alv": 16384}
+                    for blob in bootstrap_alv:
+                        check(blob in by_base, f"sealed bootstrap payload packaged: {blob}")
+                        if blob in by_base:
+                            data = inner.read(by_base[blob])
+                            check(data.startswith(SEAL_MAGIC), f"AES-GCM payload header: {blob}")
+                            check(len(data) < bootstrap_limit[blob],
+                                  f"sealed bootstrap payload bounded (<{bootstrap_limit[blob]} B): {blob} ({len(data)} B)")
+                    # The authorization/sealed-runtime boundary is proven by
+                    # the sealed bridge implementation payload plus the sealed
+                    # loader payload; there is no plaintext bridge left to
+                    # carry authorization strings.
                     sealed_bridge_payload = "alvsia_bridge_impl.alv" in {Path(n).name for n in members}
-                    sealed_loader_present = any(Path(n).name in {"sealed_loader.py", "sealed_loader.pyc"} for n in members)
+                    sealed_loader_present = "sealed_loader.alv" in {Path(n).name for n in members}
                     check(
-                        auth_present or (xop_final and sealed_bridge_payload and sealed_loader_present),
+                        sealed_bridge_payload and sealed_loader_present
+                        and all(b in by_base for b in bootstrap_alv),
                         "sealed bridge authorization/runtime boundary is present"
                     )
                     actual_sealed = {Path(n).name for n in members if n.lower().endswith(".alv")}
@@ -398,7 +471,14 @@ def main() -> int:
                                 plaintext.append(name)
                                 break
                     check(not plaintext, "protected Python source/bytecode absent as plaintext" if not plaintext else "plaintext protected modules: " + ", ".join(plaintext))
-                    check(any(Path(n).name in {"sealed_loader.py", "sealed_loader.pyc"} for n in members),
+                    # Phase 11: every Python source in the tree is sealed now,
+                    # so ANY plaintext .py/.pyc in app.imy -- even one from a
+                    # module nobody listed -- fails the audit. This is the
+                    # fail-closed form of the old "pyc polos" P1 warning.
+                    stray_plain = [n for n in members
+                                   if n.lower().endswith((".py", ".pyc")) and not n.startswith("sealed/")]
+                    check(not stray_plain, "no plaintext Python outside sealed/" if not stray_plain else "plaintext Python outside sealed/: " + ", ".join(stray_plain))
+                    check("sealed_loader.alv" in {Path(n).name for n in members},
                           "sealed Python loader packaged")
             except (zipfile.BadZipFile, OSError) as exc:
                 check(False, f"Chaquopy app.imy unreadable: {exc}")

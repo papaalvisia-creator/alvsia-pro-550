@@ -44,6 +44,15 @@ object RaspEngine {
     @Volatile private var lastSoftSignature: String = ""
     @Volatile private var lastSoftReportAt: Long = 0L
 
+    // Hard THREAT reports had no dedup at all: a persistent integrity
+    // finding was re-sent on every 10 s tick. Same rule as soft — resend
+    // only when the signature changes or after the cooldown — while hard
+    // enforcement (session lock + RAM wipe) still runs on every tick.
+    private const val HARD_REPORT_COOLDOWN_MS = 15 * 60 * 1000L
+    @Volatile private var lastHardSignature: String = ""
+    @Volatile private var lastHardReportAt: Long = 0L
+    @Volatile private var suppressedHardCount: Int = 0
+
     @Synchronized
     private fun shouldReportSoft(signature: String, now: Long): Boolean {
         if (signature.isBlank()) {
@@ -56,6 +65,30 @@ object RaspEngine {
             lastSoftReportAt = now
             return true
         }
+        return false
+    }
+
+    @Synchronized
+    private fun shouldReportHard(signature: String, now: Long): Boolean {
+        if (signature.isBlank()) {
+            lastHardSignature = ""
+            lastHardReportAt = 0L
+            suppressedHardCount = 0
+            return false
+        }
+        if (signature != lastHardSignature) {
+            // A new signature supersedes the old one: its suppressed count
+            // belongs to the old signature and must not be attached here.
+            suppressedHardCount = 0
+            lastHardSignature = signature
+            lastHardReportAt = now
+            return true
+        }
+        if (now - lastHardReportAt >= HARD_REPORT_COOLDOWN_MS) {
+            lastHardReportAt = now
+            return true
+        }
+        suppressedHardCount++
         return false
     }
 
@@ -109,6 +142,7 @@ object RaspEngine {
         // ⑦ Integrity (Sprint 1: includes DEX hash + count via DexGuardian)
         val integrity = IntegrityBomb.evaluate(ctx)
         if (!integrity.clean) integrity.reasons.forEach { hard += it }
+        integrity.softReasons.forEach { soft += it }
 
         // ④⑤⑥⑨ Root / emulator / clone / ADB (soft — legitimate testers may use these)
         emulatorSignals().forEach { soft += it }
@@ -143,11 +177,18 @@ object RaspEngine {
         // Threat level = hard count * 10 + soft count
         threatLevel = hard.size * 10 + soft.size
 
-        // Hard: lock session, wipe RAM, report
+        // Hard: lock session, wipe RAM, report. Enforcement runs on every
+        // tick; only the Telegram report is deduplicated (see shouldReportHard).
         if (hard.isNotEmpty()) {
             hardKillCount.incrementAndGet()
-            val detail = hard.joinToString("|")
-            try { ThreatReport.emit(ctx, "THREAT", detail, license) } catch (_: Exception) {}
+            val detail = hard.sorted().joinToString("|")
+            if (shouldReportHard(detail, System.currentTimeMillis())) {
+                val suppressed = suppressedHardCount
+                suppressedHardCount = 0
+                val reportDetail =
+                    if (suppressed > 0) "$detail (repeated x$suppressed suppressed)" else detail
+                try { ThreatReport.emit(ctx, "THREAT", reportDetail, license) } catch (_: Exception) {}
+            }
             try {
                 SessionGate.onThreat()
                 RamToolVault.wipeAll()

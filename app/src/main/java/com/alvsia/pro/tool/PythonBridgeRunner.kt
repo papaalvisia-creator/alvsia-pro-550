@@ -1,6 +1,9 @@
 package com.alvsia.pro.tool
 
+import com.alvsia.pro.BuildConfig
 import com.alvsia.pro.asset.AssetVault
+import com.alvsia.pro.sec.NativeGuard
+import com.alvsia.pro.sec.SealedPayloadStore
 import com.alvsia.pro.sec.SessionGate
 import com.alvsia.pro.panel.Hwid
 import android.content.Context
@@ -25,6 +28,125 @@ object PythonBridgeRunner {
 
     fun startupDiagnostic(): String = startupError
 
+    // ── Phase 9 sealed bootstrap ──────────────────────────────────────────
+    // The Python bridge and the sealed loader ship as ALVSEAL2 blobs now, so
+    // Chaquopy cannot import them as plaintext .pyc. Kotlin decrypts both
+    // blobs through NativeGuard (the same JNI path sealed_loader already
+    // uses) and execs each one into sys.modules under its real module name.
+    // After that the existing flow is untouched: getModule("alvsia_bridge")
+    // finds the registered module, configure_runtime installs the sealed
+    // finder, and sealed imports work as before.
+    //
+    // Bootstrap order matters: the loader is only *defined* here, never
+    // installed -- install() still runs inside configure_runtime exactly as
+    // before, after ALVSIA_SEALED_RUNTIME is set and the session is checked,
+    // so this cannot deadlock on the session gate and cannot run sealed code
+    // before the app authorized it.
+    @Volatile private var sealedBootstrapDone = false
+    @Volatile private var sealedBootstrapError: String? = null
+
+    // Runs in __main__ globals (see ensureSealedBootstrap). The decrypted
+    // source and module name arrive as __main__ attributes set from Kotlin,
+    // the module is built and registered in sys.modules, and the temporary
+    // globals are deleted again. No decrypted source is ever written to disk.
+    private val SEALED_BOOTSTRAP_SNIPPET = """
+        def _alvsia_bootstrap(_src, _name):
+            import sys, types
+            _mod = types.ModuleType(_name)
+            _mod.__file__ = "<ALVISIA-SEALED:%s>" % _name
+            _mod.__package__ = ""
+            sys.modules[_name] = _mod
+            exec(compile(_src, _mod.__file__, "exec"), _mod.__dict__)
+        try:
+            _alvsia_bootstrap(_alvsia_sealed_bootstrap_src, _alvsia_sealed_bootstrap_name)
+        finally:
+            for _n in ("_alvsia_bootstrap", "_alvsia_sealed_bootstrap_src", "_alvsia_sealed_bootstrap_name"):
+                try:
+                    del globals()[_n]
+                except KeyError:
+                    pass
+    """.trimIndent()
+
+    /**
+     * Decrypt + register the sealed bootstrap modules (sealed_loader,
+     * alvsia_bridge) in sys.modules. Idempotent; callers hold bridgeLock.
+     * Returns false (fail closed) when the release build carries sealed
+     * blobs that cannot be decrypted, or carries no bootstrap at all.
+     * Unsealed debug builds skip this and load the plaintext modules as
+     * before. Must be proven on a real device build before release: it
+     * relies on Chaquopy running Java-invoked builtins.exec in the __main__
+     * namespace (PyObject.put on __main__ + getModule returning sys.modules
+     * entries), which cannot be verified without a Gradle build.
+     */
+    private fun ensureSealedBootstrap(): Boolean {
+        if (sealedBootstrapDone) return true
+        sealedBootstrapError?.let { return false }
+        return try {
+            val hasSealedBootstrap = SealedPayloadStore.hasBlob("sealed_loader.alv") &&
+                SealedPayloadStore.hasBlob("alvsia_bridge.alv")
+            if (!hasSealedBootstrap) {
+                if (!BuildConfig.DEBUG) {
+                    sealedBootstrapError = "sealed bootstrap blobs missing in release build"
+                    return false
+                }
+                // Unsealed (debug/local) build: plaintext modules load normally.
+                sealedBootstrapDone = true
+                return true
+            }
+            val buildId = NativeGuard.sealBuildId()
+                ?: run { sealedBootstrapError = "native seal build id unavailable"; return false }
+            val pyClass = Class.forName("com.chaquo.python.Python")
+            if (!(pyClass.getMethod("isStarted").invoke(null) as Boolean)) {
+                sealedBootstrapError = "python runtime not started"
+                return false
+            }
+            val py = pyClass.getMethod("getInstance").invoke(null)
+                ?: run { sealedBootstrapError = "python instance null"; return false }
+            val getModule = pyClass.getMethod("getModule", String::class.java)
+            val pyObjectCls = Class.forName("com.chaquo.python.PyObject")
+            val callAttr = pyObjectCls.getMethod("callAttr", String::class.java, Array<Any?>::class.java)
+            val putMethod = pyObjectCls.getMethod("put", String::class.java, Any::class.java)
+            val builtins = pyClass.getMethod("getBuiltins").invoke(py)
+                ?: run { sealedBootstrapError = "builtins unavailable"; return false }
+            val main = getModule.invoke(py, "__main__")
+                ?: run { sealedBootstrapError = "__main__ unavailable"; return false }
+            try {
+                for ((moduleName, blobName) in listOf(
+                    "sealed_loader" to "sealed_loader.alv",
+                    "alvsia_bridge" to "alvsia_bridge.alv"
+                )) {
+                    val blob = SealedPayloadStore.readBlob(blobName)
+                        ?: run { sealedBootstrapError = "sealed blob missing: $blobName"; return false }
+                    val plain = NativeGuard.decryptSealedPayload(blob, buildId)
+                        ?: run { sealedBootstrapError = "sealed blob decryption failed: $blobName"; return false }
+                    try {
+                        val source = String(plain, Charsets.UTF_8)
+                        putMethod.invoke(main, "_alvsia_sealed_bootstrap_src", source)
+                        putMethod.invoke(main, "_alvsia_sealed_bootstrap_name", moduleName)
+                        callAttr.invoke(builtins, "exec", arrayOf<Any?>(SEALED_BOOTSTRAP_SNIPPET))
+                    } finally {
+                        NativeGuard.wipe(plain)
+                    }
+                }
+                // Both modules must now resolve through the normal import path.
+                getModule.invoke(py, "sealed_loader")
+                    ?: run { sealedBootstrapError = "sealed_loader not registered in sys.modules"; return false }
+                getModule.invoke(py, "alvsia_bridge")
+                    ?: run { sealedBootstrapError = "alvsia_bridge not registered in sys.modules"; return false }
+            } finally {
+                closePyObjectQuietly(main)
+                closePyObjectQuietly(builtins)
+            }
+            sealedBootstrapDone = true
+            true
+        } catch (t: Throwable) {
+            val cause = t.cause ?: t
+            sealedBootstrapError =
+                "sealed bootstrap failed: ${cause.javaClass.simpleName}: ${(cause.message ?: "no detail")}".take(240)
+            false
+        }
+    }
+
     fun isReady(): Boolean = try {
         val pyClass = Class.forName("com.chaquo.python.Python")
         val isStarted = pyClass.getMethod("isStarted").invoke(null) as Boolean
@@ -35,6 +157,7 @@ object PythonBridgeRunner {
 
     fun startPlatform(app: android.app.Application) {
         appContext = app.applicationContext
+        SealedPayloadStore.init(app.applicationContext)
         startupError = "startup in progress"
         try {
             val pyClass = Class.forName("com.chaquo.python.Python")
@@ -203,6 +326,12 @@ object PythonBridgeRunner {
             val pyClass = Class.forName("com.chaquo.python.Python")
             val isStarted = pyClass.getMethod("isStarted").invoke(null) as Boolean
             if (!isStarted) return false to listOf("... Python runtime not ready — native fallback")
+            // Phase 9: sealed builds carry no plaintext alvsia_bridge to
+            // import. Register the decrypted bootstrap modules first; in a
+            // sealed build any failure here fails the tool run closed.
+            if (!ensureSealedBootstrap()) {
+                return false to listOf("X SEALED BOOTSTRAP: ${sealedBootstrapError ?: "bootstrap failed"}")
+            }
             val resolvedJarsDir = jarsDirPath.ifBlank {
                 File(appContext?.filesDir ?: File("/data/local/tmp"), "jars").absolutePath
             }

@@ -287,3 +287,42 @@ def convert_t24_file(input_path, output_path, key):
     report["input"] = source.name
     report["output"] = str(target)
     return report
+
+
+def looks_like_t24(data):
+    """True if *data* has the T24 Lua 5.3 header shape.
+
+    Discriminator vs BGMI/PUBG chunks: T24 uses an eight-byte size_t ABI
+    (header offset 13 == 8, long strings carry an 8-byte length), while
+    BGMI chunks use a four-byte size_t (see lua_engine.bgmi.is_bgmi_lua).
+    This is a routing hint only; convert_t24_to_standard still performs
+    the strict structural validation and rejects malformed chunks.
+    """
+    if not isinstance(data, (bytes, bytearray)) or len(data) < 34:
+        return False
+    data = bytes(data)
+    return data[:4] == b"\x1bLua" and data[4] == 0x53 and data[13] == 8
+
+
+def convert_t24_or_fallback(input_path, output_path, key, fallback):
+    """Convert one chunk, routing T24-shaped input to the T24 normalizer.
+
+    ``fallback(input_path, output_path)`` is the existing PUBG/BGMI
+    converter. It runs unchanged for non-T24-shaped input, and also when
+    a T24-shaped chunk fails strict T24 validation, so previously wired
+    BGMI/PUBG behaviour is preserved. Returns ``(dialect, report)`` where
+    dialect names the path actually taken; a fallback after a failed T24
+    parse says so explicitly instead of silently claiming T24 success.
+    """
+    source = Path(input_path)
+    with source.open("rb") as handle:
+        header = handle.read(34)
+    if looks_like_t24(header):
+        try:
+            report = convert_t24_file(source, output_path, key)
+            return "T24", report
+        except ValueError as exc:
+            fallback(str(source), str(output_path))
+            return "PUBG/BGMI fallback (T24 strict parse failed: %s)" % exc, None
+    fallback(str(source), str(output_path))
+    return "PUBG/BGMI", None

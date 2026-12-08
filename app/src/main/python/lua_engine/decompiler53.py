@@ -238,7 +238,18 @@ def load_proto(r: Reader, depth: int = 0) -> Proto:
         _deltas = [struct.unpack("b", r._read(1))[0] for _ in range(n)]
         abs_n = _read_count(r, "absolute line", 8)
         _abs_lines = [(r.int_(), r.int_()) for _ in range(abs_n)]
-        p.lineinfo = _deltas
+        # Reconstruct absolute lines from the signed-byte deltas, exactly as
+        # lua_engine/bgmi.py does during conversion (cur starts at
+        # linedefined and accumulates each delta). The standard branch stores
+        # absolute lines in lineinfo; storing raw deltas here made PUBGM
+        # lineinfo inconsistent with it. _abs_lines is still parsed (the
+        # reader must consume those bytes) but is not needed for the
+        # reconstruction, same as in bgmi.py.
+        _cur = p.linedefined
+        p.lineinfo = []
+        for _d in _deltas:
+            _cur += _d
+            p.lineinfo.append(_cur)
     else:
         n = _read_count(r, "lineinfo", 4)
         p.lineinfo = [r.int_() for _ in range(n)]

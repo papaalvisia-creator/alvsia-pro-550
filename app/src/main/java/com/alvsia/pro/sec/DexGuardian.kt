@@ -2,6 +2,7 @@ package com.alvsia.pro.sec
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Log
 import com.alvsia.pro.BuildConfig
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -29,7 +30,9 @@ object DexGuardian {
 
     data class DexReport(
         val clean: Boolean,
-        val reasons: List<String>
+        val reasons: List<String>,
+        /** Diagnostic-only findings: reported, never hard-blocking. */
+        val softReasons: List<String> = emptyList()
     )
 
     /** Last computed result — cached to avoid repeated APK reads on every tick. */
@@ -64,16 +67,35 @@ object DexGuardian {
 
     private fun runChecks(ctx: Context): DexReport {
         val reasons = mutableListOf<String>()
+        val softReasons = mutableListOf<String>()
 
         // 1. Verify DEX integrity. XopProtector replaces classes.dex with its
-        // signed shell and moves business DEX into PDX1-encrypted assets. In that
-        // mode, the original BuildConfig DEX hash cannot describe the shell DEX;
-        // validate the Xop payload structure and let Xop's native HMAC gate verify
-        // the encrypted business DEX/code instead. Keep the legacy hash path intact
-        // for APKs which have not been processed by XopProtector.
+        // shell and moves the business DEX into PDX1-encrypted assets. In that
+        // mode BuildConfig.DEX_SHA256 cannot describe the shell DEX: it is the
+        // SHA-256 of the FIRST-PASS pre-rebuild DEX (CI "Patch DEX attestation"
+        // step), a DEX that no longer exists in the shipped APK — the rebuild
+        // changes the DEX and Xop then replaces it with the shell (6.0.4:
+        // expected f2c08bf4… vs shell 444379ca…, a comparison that can never
+        // pass). Whenever any XOP marker is present the legacy hash/count
+        // path must not run at all; validate the Xop payload structure and
+        // let Xop's native HMAC gate verify the encrypted business DEX/code
+        // instead. Keep the legacy hash path intact only for APKs which have
+        // not been processed by XopProtector.
         val xop = inspectXopPayload(ctx)
-        if (xop.detected) {
+        if (xop.markersPresent) {
             if (!xop.valid) reasons += "xop_payload_invalid"
+            if (xop.probeError != null) {
+                softReasons += "xop_probe_error:${xop.probeError}"
+            }
+            // Post-pack attestation (Phase 9): CI writes
+            // assets/protector/dex_attestation.json AFTER the XOP pack and
+            // BEFORE final signing, so the expected shell-DEX hashes live
+            // outside the DEX and this comparison has no self-reference.
+            // Absent asset = pre-fix build: skip silently, the PDX1/HMAC
+            // checks above still apply.
+            if (verifyPostPackAttestation(ctx) == false) {
+                reasons += "dex_attestation_mismatch"
+            }
         } else {
             val dexHash = computeDexHash(ctx)
             if (dexHash == null) {
@@ -93,7 +115,7 @@ object DexGuardian {
         // 2. Verify DEX count. Xop uses one shell DEX plus one junk DEX after
         // encrypting business DEX into assets/protector/dexes.zip.
         val dexCount = countDexFiles(ctx)
-        val expectedCount = if (xop.detected) 2 else BuildConfig.EXPECTED_DEX_COUNT
+        val expectedCount = if (xop.markersPresent) 2 else BuildConfig.EXPECTED_DEX_COUNT
         if (dexCount > 0 && dexCount != expectedCount) {
             reasons += "dex_count_mismatch:expected=$expectedCount got=$dexCount"
         }
@@ -113,11 +135,17 @@ object DexGuardian {
 
         return DexReport(
             clean = reasons.isEmpty(),
-            reasons = reasons
+            reasons = reasons,
+            softReasons = softReasons
         )
     }
 
-    private data class XopPayloadState(val detected: Boolean, val valid: Boolean)
+    private data class XopPayloadState(
+        val markersPresent: Boolean,
+        val valid: Boolean,
+        /** Non-null when the payload could not be fully read: diagnostic only. */
+        val probeError: String? = null
+    )
 
     /**
      * Recognize XopProtector output without changing the behavior of ordinary APKs.
@@ -133,40 +161,108 @@ object DexGuardian {
                 val configEntry = zf.getEntry("assets/protector/config.json")
                 val codeEntry = zf.getEntry("assets/protector/code.bin")
                 val shellLib = zf.getEntry("lib/arm64-v8a/libprotector.so")
-                val marker = dexZip != null || configEntry != null || codeEntry != null || shellLib != null
-                if (!marker) return XopPayloadState(detected = false, valid = true)
+                val markersPresent = dexZip != null || configEntry != null ||
+                    codeEntry != null || shellLib != null
+                if (!markersPresent) return XopPayloadState(markersPresent = false, valid = true)
 
                 val requiredPresent = dexZip != null && configEntry != null && codeEntry != null &&
                     shellLib != null && zf.getEntry("classes.dex") != null &&
                     zf.getEntry("classes2.dex") != null
-                if (!requiredPresent) return XopPayloadState(detected = true, valid = false)
+                if (!requiredPresent) return XopPayloadState(markersPresent = true, valid = false)
 
-                val pdx1 = zf.getInputStream(dexZip!!).use { input ->
-                    val magic = ByteArray(4)
-                    var offset = 0
-                    while (offset < magic.size) {
-                        val read = input.read(magic, offset, magic.size - offset)
-                        if (read <= 0) break
-                        offset += read
+                // A read failure here used to fall through to the legacy DEX
+                // hash/count path (detected=false), which is guaranteed to
+                // fail on every XOP build. Report it as a soft diagnostic
+                // instead: the native shell already verified the payload
+                // HMACs when it loaded, so a Kotlin-side read quirk is not
+                // tamper evidence. Never let it re-arm the legacy path.
+                try {
+                    val pdx1 = zf.getInputStream(dexZip!!).use { input ->
+                        val magic = ByteArray(4)
+                        var offset = 0
+                        while (offset < magic.size) {
+                            val read = input.read(magic, offset, magic.size - offset)
+                            if (read <= 0) break
+                            offset += read
+                        }
+                        offset == 4 && magic.contentEquals(byteArrayOf(0x50, 0x44, 0x58, 0x31))
                     }
-                    offset == 4 && magic.contentEquals(byteArrayOf(0x50, 0x44, 0x58, 0x31))
-                }
-                val configOk = if (configEntry!!.size in 1L..262144L) {
-                    zf.getInputStream(configEntry!!).use { input ->
-                        val config = input.readBytes().toString(Charsets.UTF_8)
-                        config.contains("\"dex_hmac\":\"") &&
+                    // ALVSIA-CFG-11: the protector config ships sealed
+                    // (ALVCFG1 envelope, AES-128-GCM, cert/package-bound
+                    // key). Open it first; the plaintext probe below then
+                    // runs on the decrypted JSON exactly as before. A sealed
+                    // config that fails authentication is a hard invalid
+                    // payload (the native shell already fails closed on the
+                    // same condition at load time). Plaintext configs (old
+                    // packs) still probe as before.
+                    val configOk = if (configEntry!!.size in 1L..262144L) {
+                        val raw = zf.getInputStream(configEntry!!).use { it.readBytes() }
+                        val config = ProtectorConfigCrypto.open(
+                            raw, ProtectorConfigCrypto.signingCertSha256(ctx), ctx.packageName
+                        )
+                        config != null &&
+                            config.contains("\"dex_hmac\":\"") &&
                             config.contains("\"code_hmac\":\"") &&
                             config.contains("\"bitcode_hmac\":") &&
                             config.contains("\"_hmac\":\"")
+                    } else {
+                        false
                     }
-                } else {
-                    false
+                    XopPayloadState(markersPresent = true, valid = pdx1 && configOk)
+                } catch (e: Exception) {
+                    Log.w(TAG, "XOP payload probe failed: ${e.javaClass.simpleName}")
+                    XopPayloadState(
+                        markersPresent = true, valid = true,
+                        probeError = e.javaClass.simpleName
+                    )
                 }
-                XopPayloadState(detected = true, valid = pdx1 && configOk)
+            }
+        } catch (e: Exception) {
+            // The installed APK itself could not be opened. The legacy DEX
+            // checks cannot run meaningfully either, and must not emit a
+            // false dex_hash_mismatch for an XOP build. Soft diagnostic.
+            Log.w(TAG, "XOP marker probe failed: ${e.javaClass.simpleName}")
+            XopPayloadState(
+                markersPresent = true, valid = true,
+                probeError = "apk_unreadable:${e.javaClass.simpleName}"
+            )
+        }
+    }
+
+    /**
+     * Post-pack shell-DEX attestation (Phase 9). CI writes
+     * assets/protector/dex_attestation.json AFTER the XOP pack and BEFORE
+     * final signing: {"classes.dex": "<sha256>", "classes2.dex": "<sha256>"}.
+     * Returns null when the asset is absent (pre-fix build: skip), true on
+     * match, false on mismatch.
+     */
+    private fun verifyPostPackAttestation(ctx: Context): Boolean? {
+        return try {
+            ZipFile(ctx.applicationInfo.sourceDir).use { zf ->
+                val entry = zf.getEntry("assets/protector/dex_attestation.json") ?: return null
+                val attestation = org.json.JSONObject(
+                    zf.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+                )
+                for (name in listOf("classes.dex", "classes2.dex")) {
+                    val expected = attestation.optString(name, "")
+                    if (expected.length != 64) return null
+                    val dexEntry = zf.getEntry(name) ?: return false
+                    val actual = zf.getInputStream(dexEntry).use { ins ->
+                        val md = MessageDigest.getInstance("SHA-256")
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            md.update(buf, 0, n)
+                        }
+                        md.digest().joinToString("") { "%02x".format(it) }
+                    }
+                    if (!actual.equals(expected, ignoreCase = true)) return false
+                }
+                true
             }
         } catch (_: Exception) {
-            // A malformed archive is handled by the regular DEX integrity checks.
-            XopPayloadState(detected = false, valid = true)
+            null
         }
     }
 
