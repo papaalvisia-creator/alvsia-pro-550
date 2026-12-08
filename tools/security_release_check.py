@@ -62,6 +62,21 @@ if loader_modules != expected_loader:
                 ", ".join(sorted(loader_modules - expected_loader)))
 if script_modules != required_modules:
     fail.append("seal script inventory differs from required module inventory")
+# Phase 9: the bootstrap itself is sealed. BOOTSTRAP_MODULES is a separate
+# tuple by design (it must not join MODULES above), and the two bootstrap
+# blobs must be listed in the APK audit's sealed inventory.
+bootstrap_modules = set(re.findall(r'"([^"]+\.py)"', seal_script.split("BOOTSTRAP_MODULES = (",1)[-1].split(")",1)[0]))
+if bootstrap_modules != {"alvsia_bridge.py", "sealed_loader.py"}:
+    fail.append("seal script bootstrap inventory must be exactly alvsia_bridge.py + sealed_loader.py")
+if bootstrap_modules & script_modules:
+    fail.append("bootstrap modules must not also appear in the protected MODULES inventory")
+for rel in ("alvsia_bridge", "sealed_loader"):
+    if f'"{rel}.alv"' not in audit_script:
+        fail.append("APK audit misses sealed bootstrap payload: " + rel + ".alv")
+if "SealedPayloadStore" not in loader or "pkgutil.get_data" in loader:
+    fail.append("sealed loader must fetch blobs through SealedPayloadStore, not pkgutil.get_data")
+if "ensureSealedBootstrap" not in read(JAVA / "tool/PythonBridgeRunner.kt"):
+    fail.append("Kotlin bridge runner must bootstrap the sealed bridge/loader before first use")
 for rel in required_modules:
     if not (PY / rel).is_file():
         fail.append("protected source missing from developer/test tree: " + rel)

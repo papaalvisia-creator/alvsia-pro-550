@@ -92,6 +92,22 @@ workflows:
           python3 tools/seal_python.py --seal
           echo "Python modules sealed"
 
+      - name: Verify seal ran (fail-closed)
+        script: |
+          set -e
+          # 28 protected modules + 2 Phase 9 bootstrap payloads.
+          SEALED_COUNT=$(find app/src/main/python/sealed -maxdepth 1 -type f -name '*.alv' | wc -l)
+          test "$SEALED_COUNT" -ge 30 || { echo "ERROR: only $SEALED_COUNT sealed .alv payloads present (expected >= 30)"; exit 1; }
+          for blob in alvsia_bridge.alv sealed_loader.alv; do
+            test -s "app/src/main/python/sealed/$blob" || { echo "ERROR: missing sealed bootstrap payload $blob"; exit 1; }
+          done
+          # Phase 9: bootstrap sources must be out of the tree so Chaquopy
+          # cannot package them as plaintext .pyc into app.imy.
+          for src in app/src/main/python/alvsia_bridge.py app/src/main/python/sealed_loader.py app/src/main/python/sealed/__init__.py; do
+            test ! -e "$src" || { echo "ERROR: bootstrap source still in tree after seal: $src"; exit 1; }
+          done
+          echo "PASS: seal ran ($SEALED_COUNT sealed payloads, bootstrap sources removed)"
+
       - name: Seal runtime assets
         script: |
           set -e

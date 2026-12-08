@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""Seal protected ALVISIA Python modules for release packaging; restore source after build."""
+"""Seal protected ALVISIA Python modules for release packaging; restore source after build.
+
+Phase 9: the bootstrap itself is sealed too. ``alvsia_bridge.py`` and
+``sealed_loader.py`` are sealed into ``sealed/*.alv`` with the same ALVSEAL2
+envelope as the 28 protected modules, and ``sealed/__init__.py`` is moved out
+of the tree, so Chaquopy cannot package any of the three as plaintext .pyc
+into ``assets/chaquopy/app.imy``. At runtime Kotlin decrypts the two bootstrap
+blobs through NativeGuard and execs them into ``sys.modules`` (see
+``PythonBridgeRunner.ensureSealedBootstrap``); the loader then fetches the 28
+payload blobs through ``SealedPayloadStore`` instead of ``pkgutil.get_data``,
+so the ``sealed`` Python package is no longer needed at all.
+"""
 from __future__ import annotations
 import hashlib
 import json
@@ -59,6 +70,20 @@ MODULES = (
     "lua_engine/protection_pipeline.py",
     "lua_engine/vm_deobfuscator.py",
 )
+# Phase 9 bootstrap modules. Kept in a SEPARATE tuple on purpose:
+# tools/security_release_check.py parses the MODULES tuple above and requires
+# it to equal exactly the 28 reviewed modules, and tests assert len(MODULES)
+# == 28. The bootstrap blobs are loaded by Kotlin (SealedPayloadStore +
+# NativeGuard), never through the sealed_loader meta-path finder, so they must
+# NOT appear in MODULES or in sealed_loader._MAP.
+BOOTSTRAP_MODULES = (
+    "alvsia_bridge.py",
+    "sealed_loader.py",
+)
+# The sealed package anchor. It carries no logic (one docstring), but it is
+# still a plaintext .pyc in the APK while it exists, and the Kotlin blob store
+# removes the only reason to keep the package. Sealed away with the sources.
+SEALED_PACKAGE_INIT = "sealed/__init__.py"
 
 def _seed() -> bytes:
     value = os.environ.get(SEED_ENV, "").strip()
@@ -105,7 +130,8 @@ def seal() -> None:
     if BACKUP.exists():
         raise SystemExit(f"Backup already exists at {BACKUP}; restore it before sealing again.")
     sources = [PY_ROOT / rel for rel in MODULES]
-    missing = [str(p.relative_to(ROOT)) for p in sources if not p.is_file()]
+    bootstrap_sources = [PY_ROOT / rel for rel in BOOTSTRAP_MODULES]
+    missing = [str(p.relative_to(ROOT)) for p in sources + bootstrap_sources if not p.is_file()]
     if missing:
         raise SystemExit("Missing protected Python source(s): " + ", ".join(missing))
     # Validate the per-build secret before creating backups or touching source files.
@@ -114,22 +140,41 @@ def seal() -> None:
     for cache in PY_ROOT.rglob("__pycache__"):
         shutil.rmtree(cache, ignore_errors=True)
     BACKUP.mkdir(parents=True)
-    (BACKUP / "manifest.json").write_text(json.dumps(list(MODULES)), encoding="utf-8")
+    manifest = list(MODULES) + list(BOOTSTRAP_MODULES) + [SEALED_PACKAGE_INIT]
+    (BACKUP / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     OUT.mkdir(parents=True, exist_ok=True)
-    # pkgutil.get_data("sealed", ...) needs a real importable package on all
-    # supported Chaquopy/Python versions; a bare namespace directory is not enough.
-    (OUT / "__init__.py").write_text("\"\"\"Authenticated ALVSEAL2 payload resources.\"\"\"\n", encoding="utf-8")
     for stale_blob in OUT.glob("*.alv"):
         stale_blob.unlink()
+    # Phase 9: the sealed package anchor leaves the tree. The runtime blob
+    # store (SealedPayloadStore) reads *.alv straight out of app.imy, so no
+    # importable `sealed` package is needed, and no sealed/__init__.pyc ships.
+    # NOTE: if a future Chaquopy version stops packaging data files from a
+    # directory without __init__.py, the post-build APK audit fails closed
+    # (missing .alv payloads) instead of shipping; the fallback is to move the
+    # blobs to app/src/main/assets/sealed/ and read them as Android assets.
+    init_py = PY_ROOT / SEALED_PACKAGE_INIT
+    if init_py.is_file():
+        saved_init = BACKUP / SEALED_PACKAGE_INIT
+        saved_init.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(init_py), str(saved_init))
     try:
         for rel, source in zip(MODULES, sources):
             name = rel.replace("/", "_")[:-3] + ".alv"
             (OUT / name).write_bytes(seal_payload(source.read_bytes(), seed, cert_digest, BUILD_ID))
-        for rel, source in zip(MODULES, sources):
+        for rel, source in zip(BOOTSTRAP_MODULES, bootstrap_sources):
+            name = rel.replace("/", "_")[:-3] + ".alv"
+            (OUT / name).write_bytes(seal_payload(source.read_bytes(), seed, cert_digest, BUILD_ID))
+        for rel, source in zip(MODULES + BOOTSTRAP_MODULES, sources + bootstrap_sources):
             saved = BACKUP / rel
             saved.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), str(saved))
-        print(f"Sealed {len(MODULES)} protected Python modules; plaintext sources moved outside Chaquopy source tree.")
+        # Fail closed: no bootstrap plaintext may survive into the Chaquopy tree.
+        leftovers = [str(p.relative_to(ROOT)) for p in
+                     (PY_ROOT / "alvsia_bridge.py", PY_ROOT / "sealed_loader.py", init_py)
+                     if p.is_file()]
+        if leftovers:
+            raise SystemExit("Bootstrap plaintext still in tree after seal: " + ", ".join(leftovers))
+        print(f"Sealed {len(MODULES)} protected Python modules + {len(BOOTSTRAP_MODULES)} bootstrap modules; plaintext sources moved outside Chaquopy source tree.")
     except Exception:
         restore()
         raise

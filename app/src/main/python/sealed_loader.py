@@ -1,9 +1,14 @@
 # ALVISIA PRO sealed Python bootstrap; payloads are generated during release build.
+# Phase 9: this file itself ships sealed (sealed_loader.alv). Kotlin decrypts
+# it through NativeGuard and execs it into sys.modules before the first tool
+# run (PythonBridgeRunner.ensureSealedBootstrap), so no sealed_loader.pyc is
+# packaged. Payload blobs are fetched through SealedPayloadStore, which reads
+# them straight out of assets/chaquopy/app.imy -- the `sealed` Python package
+# (and its old resource-data anchor) no longer exists.
 from __future__ import annotations
 import importlib.abc
 import importlib.util
 import os
-import pkgutil
 import re
 import sys
 
@@ -61,7 +66,16 @@ class _SealedLoader(importlib.abc.Loader):
             # Keep the seed, certificate-derived key, and AES key derivation out
             # of Python. The Kotlin/JNI bridge performs authenticated decryption.
             from com.alvsia.pro.sec import NativeGuard
-            raw = pkgutil.get_data("sealed", self.blob)
+            # Phase 9: blobs no longer live in an importable `sealed` package
+            # (sealed/__init__.py is sealed away with the sources), so
+            # the old package resource lookup cannot work. The Kotlin blob
+            # store reads sealed/*.alv straight out of assets/chaquopy/app.imy.
+            from com.alvsia.pro.sec import SealedPayloadStore
+            store = getattr(SealedPayloadStore, "INSTANCE", None)
+            if store is not None:
+                raw = store.readBlob(self.blob)
+            else:
+                raw = SealedPayloadStore.readBlob(self.blob)
             if raw is None:
                 raise FileNotFoundError("sealed payload resource missing")
             # Kotlin object methods may be exposed as instance methods by Chaquopy;

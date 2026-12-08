@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from tools.seal_python import BUILD_ID, CERT_HEX, MAGIC, MODULES, _seed, seal_payload
+from tools.seal_python import BUILD_ID, BOOTSTRAP_MODULES, CERT_HEX, MAGIC, MODULES, _seed, seal_payload
 
 
 class ProductionSealPayloadTests(unittest.TestCase):
@@ -84,6 +84,28 @@ class ProductionSealPayloadTests(unittest.TestCase):
         ):
             self.assertIn(rel, MODULES)
             self.assertIn(f'"{module}": "{blob}"', loader)
+
+    def test_bootstrap_modules_are_sealed_separately_from_protected_modules(self):
+        # Phase 9: the bridge and the loader ship as sealed .alv blobs too,
+        # but they must NOT join MODULES (security_release_check requires
+        # MODULES to equal exactly the 28 reviewed modules) and must NOT join
+        # the sealed_loader meta-path map (Kotlin loads them, not the finder).
+        self.assertEqual(tuple(BOOTSTRAP_MODULES), ("alvsia_bridge.py", "sealed_loader.py"))
+        self.assertFalse(set(BOOTSTRAP_MODULES) & set(MODULES))
+        self.assertEqual(len(MODULES), 28)
+        self.assertTrue(all((ROOT / "app/src/main/python" / rel).is_file() for rel in BOOTSTRAP_MODULES))
+        audit = (ROOT / "tools/audit_release_apk.py").read_text(encoding="utf-8")
+        for rel in BOOTSTRAP_MODULES:
+            blob = rel[:-3].replace("/", "_") + ".alv"
+            self.assertIn(f'"{blob}"', audit, f"APK audit missing bootstrap {blob}")
+        loader = (ROOT / "app/src/main/python" / "sealed_loader.py").read_text(encoding="utf-8")
+        for rel in BOOTSTRAP_MODULES:
+            module = rel[:-3].replace("/", ".")
+            self.assertNotIn(f'"{module}":', loader, f"bootstrap {module} must not be in the finder map")
+        # The loader fetches blobs through the Kotlin store now, so the
+        # pkgutil.get_data("sealed", ...) anchor is gone with the package.
+        self.assertNotIn("pkgutil", loader)
+        self.assertIn("SealedPayloadStore", loader)
 
     def test_large_lua_streaming_module_is_sealed_and_mapped(self):
         rel = "lua_engine/streaming_decompiler.py"

@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 EXPECTED_SEALED = {
+    "alvsia_bridge.alv",
     "alvsia_bridge_impl.alv",
     "alvsia_metadata.alv",
     "alvsia_private.alv",
@@ -39,15 +40,18 @@ EXPECTED_SEALED = {
     "lua_engine_protection.alv",
     "lua_engine_protection_pipeline.alv",
     "lua_engine_vm_deobfuscator.alv",
+    "sealed_loader.alv",
 }
 PROTECTED_MODULES = {
+    "alvsia_bridge", "sealed_loader", "sealed/__init__",
     "alvsia_bridge_impl", "alvsia_metadata", "alvsia_private", "alvsia_vm_protect", "alvsia_core", "alvsia_ultimate", "alvsia_ultimate_compat",
     "alvsia_features", "sm4_secret_registry", "pinned_http", "lua_engine/lua_decompiler_final",
     "lua_engine/lua_protector", "lua_engine/pattern_registry",
     "lua_output_validator", "lua_string_recover",
     "lua_engine/engine", "lua_engine/decompiler53", "lua_engine/bgmi", "lua_engine/t24",
     "lua_engine/luajit_decompiler", "lua_engine/container", "lua_engine/detector",
-    "lua_engine/multi_format", "lua_engine/streaming_decompiler", "lua_engine/orchestrator", "lua_engine/vm_deobfuscator",
+    "lua_engine/multi_format", "lua_engine/streaming_decompiler", "lua_engine/orchestrator",
+    "lua_engine/protection", "lua_engine/protection_pipeline", "lua_engine/vm_deobfuscator",
 }
 SEAL_MAGIC = b"ALVSEAL2"
 ASSET_MAGIC = b"ALVSA1\x00"
@@ -341,37 +345,30 @@ def main() -> int:
                           "custom cipher/deobfuscator markers absent from plaintext code" if not exposed
                           else "plaintext protection markers exposed: " + ", ".join(exposed))
                     by_base = {Path(n).name: n for n in members}
-                    bridge_name = by_base.get("alvsia_bridge.py") or by_base.get("alvsia_bridge.pyc")
-                    bridge_bytes = inner.read(bridge_name) if bridge_name else b""
-                    # Xop may rewrite/instrument the bootstrap bridge while preserving
-                    # the sealed implementation boundary. Audit the final XOP APK by
-                    # structure rather than requiring the pre-XOP import spelling.
-                    xop_final = xop_config_name in names
-                    bridge_limit = 8192
-                    check(bool(bridge_bytes) and len(bridge_bytes) < bridge_limit,
-                          "bootstrap bridge is a bounded runtime stub" if not xop_final
-                          else "Xop-transformed bridge remains a bounded bootstrap stub")
-                    routing_markers = (b"if mid == 1", b"elif mid == 1", b"module_id == 1")
-                    check(not any(marker in bridge_bytes for marker in routing_markers),
-                          "tool routing is not shipped in plaintext bridge")
-                    auth_markers = (
-                        b"SessionGate", b"ALVSIA_APK_SESSION",
-                        b"ALVSIA_SEALED_RUNTIME", b"sealed_loader"
-                    )
-                    # Chaquopy/Xop can rewrite the bootstrap source during packaging.
-                    # Keep the security invariant semantic: the plaintext bridge must
-                    # remain bounded, must not contain direct module-id routing, and
-                    # must retain an authorization/sealed-runtime boundary. The exact
-                    # import spelling is not a stable packaging invariant.
-                    auth_present = any(marker in bridge_bytes for marker in auth_markers) or b"alvsia_bridge_impl" in bridge_bytes
-                    # Final Xop may transform the bootstrap and remove the literal
-                    # authorization strings. In that case the boundary is proven by
-                    # the sealed bridge implementation payload plus the sealed loader;
-                    # the bootstrap is still forbidden from containing direct routing.
+                    # Phase 9: the bootstrap bridge and the sealed loader ship
+                    # as ALVSEAL2 payloads, never as plaintext .py/.pyc. The
+                    # old "bounded plaintext stub" checks are gone on purpose:
+                    # a plaintext bridge must no longer exist at all. Plaintext
+                    # absence itself is enforced by the PROTECTED_MODULES loop
+                    # below (alvsia_bridge / sealed_loader / sealed/__init__).
+                    bootstrap_alv = ("alvsia_bridge.alv", "sealed_loader.alv")
+                    bootstrap_limit = {"alvsia_bridge.alv": 8192, "sealed_loader.alv": 16384}
+                    for blob in bootstrap_alv:
+                        check(blob in by_base, f"sealed bootstrap payload packaged: {blob}")
+                        if blob in by_base:
+                            data = inner.read(by_base[blob])
+                            check(data.startswith(SEAL_MAGIC), f"AES-GCM payload header: {blob}")
+                            check(len(data) < bootstrap_limit[blob],
+                                  f"sealed bootstrap payload bounded (<{bootstrap_limit[blob]} B): {blob} ({len(data)} B)")
+                    # The authorization/sealed-runtime boundary is proven by
+                    # the sealed bridge implementation payload plus the sealed
+                    # loader payload; there is no plaintext bridge left to
+                    # carry authorization strings.
                     sealed_bridge_payload = "alvsia_bridge_impl.alv" in {Path(n).name for n in members}
-                    sealed_loader_present = any(Path(n).name in {"sealed_loader.py", "sealed_loader.pyc"} for n in members)
+                    sealed_loader_present = "sealed_loader.alv" in {Path(n).name for n in members}
                     check(
-                        auth_present or (xop_final and sealed_bridge_payload and sealed_loader_present),
+                        sealed_bridge_payload and sealed_loader_present
+                        and all(b in by_base for b in bootstrap_alv),
                         "sealed bridge authorization/runtime boundary is present"
                     )
                     actual_sealed = {Path(n).name for n in members if n.lower().endswith(".alv")}
@@ -398,7 +395,7 @@ def main() -> int:
                                 plaintext.append(name)
                                 break
                     check(not plaintext, "protected Python source/bytecode absent as plaintext" if not plaintext else "plaintext protected modules: " + ", ".join(plaintext))
-                    check(any(Path(n).name in {"sealed_loader.py", "sealed_loader.pyc"} for n in members),
+                    check("sealed_loader.alv" in {Path(n).name for n in members},
                           "sealed Python loader packaged")
             except (zipfile.BadZipFile, OSError) as exc:
                 check(False, f"Chaquopy app.imy unreadable: {exc}")

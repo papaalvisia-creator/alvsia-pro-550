@@ -132,13 +132,22 @@ jobs:
             exit 1
           fi
           # seal_python.py --seal writes one .alv per protected module
-          # (28 entries in MODULES) under app/src/main/python/sealed/.
+          # (28 entries in MODULES) plus 2 Phase 9 bootstrap payloads
+          # (alvsia_bridge, sealed_loader) under app/src/main/python/sealed/.
           SEALED_COUNT=$(find app/src/main/python/sealed -maxdepth 1 -type f -name '*.alv' | wc -l)
-          if [ "$SEALED_COUNT" -lt 28 ]; then
-            echo "ERROR: only $SEALED_COUNT sealed .alv payloads present (expected >= 28); seal step did not run"
+          if [ "$SEALED_COUNT" -lt 30 ]; then
+            echo "ERROR: only $SEALED_COUNT sealed .alv payloads present (expected >= 30); seal step did not run"
             exit 1
           fi
-          echo "PASS: seal ran (native seed patched, $SEALED_COUNT sealed payloads)"
+          for blob in alvsia_bridge.alv sealed_loader.alv; do
+            test -s "app/src/main/python/sealed/$blob" || { echo "ERROR: missing sealed bootstrap payload $blob"; exit 1; }
+          done
+          # Phase 9: the bootstrap sources themselves must be out of the tree,
+          # so Chaquopy cannot package them as plaintext .pyc into app.imy.
+          for src in app/src/main/python/alvsia_bridge.py app/src/main/python/sealed_loader.py app/src/main/python/sealed/__init__.py; do
+            if [ -e "$src" ]; then echo "ERROR: bootstrap source still in tree after seal: $src"; exit 1; fi
+          done
+          echo "PASS: seal ran (native seed patched, $SEALED_COUNT sealed payloads, bootstrap sources removed)"
 
       - name: Build unsigned APK
         env:
