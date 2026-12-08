@@ -20,7 +20,7 @@ import java.util.zip.ZipInputStream
  * ZIP the runtime can open. If that exclusion is ever removed, every
  * readBlob call returns null and sealed imports fail closed.
  *
- * The whole `sealed/*.alv` set is small (~2 MB in 6.0.4), so the first call
+ * The whole set of sealed .alv blobs is small (~2 MB in 6.0.4), so the first call
  * loads it once into memory and later calls are map lookups.
  */
 object SealedPayloadStore {
