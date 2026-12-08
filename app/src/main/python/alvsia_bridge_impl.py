@@ -1518,27 +1518,44 @@ def run_tool(module_id, sub_id, input_path, out_root, engine_dir, jars_dir):
                 lines.append("X BinaryURLScanner error: %s" % str(exc)[:300])
             return "\n".join(lines)
 
-        # ── PUBG/BGMI Lua Bytecode Converter ────────────────────────────────
+        # ── T24 / PUBG / BGMI Lua Bytecode Converter ───────────────────────
+        # Menu lua_t24_bgmi_pubg_converter (legacy lua_t24_convert) lands
+        # here. T24-shaped chunks (8-byte size_t ABI) go through the strict
+        # lua_engine.t24 normalizer; everything else keeps the existing
+        # PUBG/BGMI converter. The dialect actually used is always named.
         elif sid == "pubg_lua_convert":
             from alvsia_features import PUBGLuaConverter
+            from lua_engine.t24 import convert_t24_or_fallback
             from pathlib import Path as _P
             if not need_file(): return "\n".join(lines)
             try:
                 converter = PUBGLuaConverter()
+                # Same project XOR key the t24_lua_decompile handler uses.
+                key = bytes(feat.PUBG_XOR_KEY)
                 dest_dir  = out_dir("PUBGLUA")
                 if _P(ip).is_dir():
-                    report = converter.convert_folder(ip, str(dest_dir))
-                    ok  = sum(1 for v in report.values() if v == 'OK')
+                    report = {}
+                    for src in sorted(_P(ip).glob("*.luac")):
+                        try:
+                            dialect, _rep = convert_t24_or_fallback(
+                                src, dest_dir / src.name, key,
+                                converter.convert_file)
+                            report[src.name] = "OK (%s)" % dialect
+                        except Exception as exc:
+                            report[src.name] = "FAIL: %s" % str(exc)[:200]
+                    ok  = sum(1 for v in report.values() if v.startswith('OK'))
                     bad = sum(1 for v in report.values() if v.startswith('FAIL'))
                     lines.append("Converted %d/%d files. %d failed." % (ok, ok+bad, bad))
                     for fn, status in report.items():
                         lines.append("  %s: %s" % (fn, status))
                 else:
                     out_file = dest_dir / (_P(ip).stem + "_std.luac")
-                    converter.convert_file(ip, str(out_file))
+                    dialect, _rep = convert_t24_or_fallback(
+                        ip, out_file, key, converter.convert_file)
+                    lines.append("Dialect: %s" % dialect)
                     lines.append("OUT -> %s" % out_file)
             except Exception as exc:
-                lines.append("X PUBGLuaConverter error: %s" % str(exc)[:300])
+                lines.append("X Lua converter error: %s" % str(exc)[:300])
             return "\n".join(lines)
 
         # ── T24 Lua v4 bytecode normalizer + validated ALVSIA decompiler ──
