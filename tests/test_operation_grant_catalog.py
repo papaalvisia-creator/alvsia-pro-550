@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SUBMENUS = (ROOT / "app/src/main/java/com/alvsia/pro/tool/SubMenus.kt").read_text()
 GRANTS = (ROOT / "app/src/main/java/com/alvsia/pro/tool/OperationGrants.kt").read_text()
 PHP = (ROOT / "panel-migration/api/operation_grant.php").read_text()
+CORE = (ROOT / "app/src/main/python/alvsia_core.py").read_text()
+ULTIMATE = (ROOT / "app/src/main/python/alvsia_ultimate.py").read_text()
 
 
 def test_all_59_submenus_have_exact_menu_scoped_grant_routes():
@@ -80,3 +82,19 @@ def test_python_bridge_and_kotlin_use_identical_grant_routes():
     }
     assert python_routes == kotlin_routes
     assert "grant_operation = {" not in bridge
+
+def test_unaux_rsa_contract_is_identical_across_php_and_both_python_runtimes():
+    def value(pattern, source):
+        match = re.search(pattern, source, re.M)
+        assert match, f"contract field missing: {pattern}"
+        return match.group(1)
+
+    php_n = value(r"ALVSIA_GRANT_PUBLIC_N_B64URL='([^']+)'", PHP)
+    core_n = value(r"_ALVSIA_CORE_RSA_N_B64U = '([^']+)'", CORE)
+    ultimate_n = value(r"_ALVSIA_CORE_RSA_N_B64U = '([^']+)'", ULTIMATE)
+    assert php_n == core_n == ultimate_n
+
+    php_kid = value(r"ALVSIA_GRANT_KID='([^']+)'", PHP)
+    assert php_kid == "alvsia-unaux-rsa1"
+    assert value(r"ALVSIA_GRANT_BUILD_ID='([^']+)'", PHP) == "ALVSIA-UNaux-20261028-RSA1"
+    assert value(r"_ALVSIA_CORE_BUILD_ID = '([^']+)'", CORE) == "ALVSIA-UNaux-20261028-RSA1"
