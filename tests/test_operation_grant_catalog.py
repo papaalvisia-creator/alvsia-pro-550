@@ -65,6 +65,7 @@ def test_private_signing_key_directory_is_denied_by_apache():
     assert "Require all denied" in private_rules
     assert "Deny from all" in private_rules
     assert "ALVSIA_GRANT_PRIVATE_KEY_PATH" in php
+    assert "OPERATION_GRANT_PRIVATE_KEY_FILE" in php
 
 def test_python_bridge_and_kotlin_use_identical_grant_routes():
     bridge = (ROOT / "app/src/main/python/alvsia_bridge_impl.py").read_text()
