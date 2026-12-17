@@ -12,7 +12,7 @@ Aligned to the upgraded Unaux panel contract, not the legacy ALVSIA-R4 proof for
 
 ## Required deployment protections
 
-1. Prefer storing `operation_grant_private.pem` outside the public web root and configure an absolute filesystem path in the endpoint.
+1. Prefer storing `operation_grant_private.pem` outside the public web root and configure an absolute filesystem path with `ALVSIA_GRANT_PRIVATE_KEY_PATH` (also accepts the legacy `OPERATION_GRANT_PRIVATE_KEY_FILE`).
 2. If the host forces the key to remain under `api/.private/`, upload the included `.private/.htaccess` and the parent `api/.htaccess` unchanged. The private directory must return HTTP 403 or 404 for direct web requests.
 3. Never commit `operation_grant_private.pem`, `config.php`, live database credentials, or a live auth adapter.
 4. Confirm the private key's RSA modulus matches the pinned public modulus. The endpoint performs this check before signing.
