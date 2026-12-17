@@ -103,10 +103,11 @@ def run_tool(module_id, sub_id, input_path, out_root, engine_dir, jars_dir):
         ip = str(input_path or "")
         mid = int(module_id)
         sid = str(sub_id)
+        sid_l = sid.strip().lower()
 
         # Every visible submenu has an explicit menu-scoped Unaux grant.
         # Keep this table identical to Kotlin OperationGrants.routes.
-        route = _GRANT_ROUTES.get(sid.strip().lower())
+        route = _GRANT_ROUTES.get(sid_l)
         if route is None or route[0] != mid:
             return "X AUTH: module/subtool has no Unaux grant mapping"
         grant_operation = route[1]
