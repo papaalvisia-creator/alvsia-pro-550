@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Regression tests for baseline-vs-final Xop APK audit policy."""
 import importlib.util
+import json
+import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,15 +12,35 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(MODULE)
 
 
+def valid_code_bin(method_count=1):
+    # XOP v4: u16 version, u16 dex-record count, u32 offset, then
+    # u32 dex ordinal + u16 protected method count + opaque method records.
+    return struct.pack("<HHIIH", 4, 1, 8, 0, method_count) + b"method-record"
+
+
+def valid_config(vmp_lru=32):
+    return {
+        "protect_so": True,
+        "detect_proxy": True,
+        "net_guard": True,
+        "so_decrypt_mode": "lazy",
+        "rasp_action": 2,
+        "dex_hmac": "a" * 64,
+        "code_hmac": "b" * 64,
+        "code_methods_hmac": "c" * 64,
+        "app_sign_sha256": "d" * 64,
+        "encrypt_assets": True,
+        "vmp_lru": vmp_lru,
+        "_hmac": "e" * 64,
+    }
+
+
 def run_audit(config_bytes, required, code_bin_bytes=None):
-    checks = []
-    report = []
+    checks, report = [], []
     MODULE._audit_xop_config(
-        config_bytes,
-        required,
+        config_bytes, required,
         lambda ok, message: checks.append((bool(ok), message)),
-        report,
-        code_bin_bytes=code_bin_bytes,
+        report, code_bin_bytes=code_bin_bytes,
     )
     return checks, report
 
@@ -35,65 +57,25 @@ def test_final_missing_config_fails_closed():
     assert report == []
 
 
-def test_valid_runtime_json_config_requires_active_vmp_and_code_payload():
-    config = {
-        "protect_so": True,
-        "detect_proxy": True,
-        "net_guard": True,
-        "so_decrypt_mode": "lazy",
-        "rasp_action": 2,
-        "dex_hmac": "a" * 64,
-        "code_hmac": "b" * 64,
-        "code_methods_hmac": "c" * 64,
-        "app_sign_sha256": "d" * 64,
-        "encrypt_assets": True,
-        "vmp_lru": 64,
-        "_hmac": "e" * 64,
-    }
-    import json
-    checks, report = run_audit(json.dumps(config).encode(), required=True, code_bin_bytes=b"x" * 1_000_000)
-    assert checks and all(ok for ok, _ in checks)
-    assert any("runtime-readable JSON" in item for item in report)
+def test_runtime_default_lru_32_is_valid_and_small_real_vmp_payload_passes():
+    checks, report = run_audit(json.dumps(valid_config(32)).encode(), True, valid_code_bin())
+    assert checks and all(ok for ok, _ in checks), checks
+    assert any("protected_methods=1" in item for item in report)
 
 
-def test_disabled_vmp_configuration_fails_closed():
-    config = {
-        "protect_so": True,
-        "detect_proxy": True,
-        "net_guard": True,
-        "so_decrypt_mode": "lazy",
-        "rasp_action": 2,
-        "dex_hmac": "a" * 64,
-        "code_hmac": "b" * 64,
-        "code_methods_hmac": "c" * 64,
-        "app_sign_sha256": "d" * 64,
-        "encrypt_assets": True,
-        "vmp_lru": 32,
-        "_hmac": "e" * 64,
-    }
-    import json
-    checks, _ = run_audit(json.dumps(config).encode(), required=True, code_bin_bytes=b"x" * 1_000_000)
-    assert any(not ok and "vmp_lru" in message for ok, message in checks)
+def test_lru_outside_native_runtime_bounds_fails():
+    checks, _ = run_audit(json.dumps(valid_config(0)).encode(), True, valid_code_bin())
+    assert any(not ok and "cache capacity" in msg for ok, msg in checks)
 
 
-def test_small_code_payload_fails_closed():
-    config = {
-        "protect_so": True,
-        "detect_proxy": True,
-        "net_guard": True,
-        "so_decrypt_mode": "lazy",
-        "rasp_action": 2,
-        "dex_hmac": "a" * 64,
-        "code_hmac": "b" * 64,
-        "code_methods_hmac": "c" * 64,
-        "app_sign_sha256": "d" * 64,
-        "encrypt_assets": True,
-        "vmp_lru": 64,
-        "_hmac": "e" * 64,
-    }
-    import json
-    checks, _ = run_audit(json.dumps(config).encode(), required=True, code_bin_bytes=b"tiny")
-    assert any(not ok and "at least 1 MB" in message for ok, message in checks)
+def test_empty_code_bin_fails_even_when_hmac_fields_are_populated():
+    checks, _ = run_audit(json.dumps(valid_config()).encode(), True, struct.pack("<HH", 4, 0))
+    assert any(not ok and "protected method records" in msg for ok, msg in checks)
+
+
+def test_malformed_code_bin_fails_closed():
+    checks, _ = run_audit(json.dumps(valid_config()).encode(), True, b"tiny")
+    assert any(not ok and "protected method records" in msg for ok, msg in checks)
 
 
 def test_malformed_final_config_fails_closed():
@@ -104,8 +86,9 @@ def test_malformed_final_config_fails_closed():
 if __name__ == "__main__":
     test_baseline_missing_config_is_deferred_not_failed()
     test_final_missing_config_fails_closed()
-    test_valid_runtime_json_config_requires_active_vmp_and_code_payload()
-    test_disabled_vmp_configuration_fails_closed()
-    test_small_code_payload_fails_closed()
+    test_runtime_default_lru_32_is_valid_and_small_real_vmp_payload_passes()
+    test_lru_outside_native_runtime_bounds_fails()
+    test_empty_code_bin_fails_even_when_hmac_fields_are_populated()
+    test_malformed_code_bin_fails_closed()
     test_malformed_final_config_fails_closed()
     print("RELEASE APK AUDIT POLICY: PASS")
