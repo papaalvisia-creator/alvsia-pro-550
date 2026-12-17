@@ -12,7 +12,7 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(MODULE)
 
 
-def valid_code_bin(method_count=1):
+def valid_code_bin(method_count=3):
     # XOP v4: u16 version, u16 dex-record count, u32 offset, then
     # u32 dex ordinal + u16 protected method count + opaque method records.
     blob = struct.pack("<IH", 0, method_count)
@@ -60,10 +60,15 @@ def test_final_missing_config_fails_closed():
     assert report == []
 
 
-def test_runtime_default_lru_32_is_valid_and_small_real_vmp_payload_passes():
+def test_runtime_default_lru_32_and_three_real_vmp_methods_pass():
     checks, report = run_audit(json.dumps(valid_config(32)).encode(), True, valid_code_bin())
     assert checks and all(ok for ok, _ in checks), checks
     assert any("protected_methods=1" in item for item in report)
+
+
+def test_single_anchor_method_is_not_enough_for_release():
+    checks, _ = run_audit(json.dumps(valid_config()).encode(), True, valid_code_bin(1))
+    assert any(not ok and "not anchor-only" in msg for ok, msg in checks)
 
 
 def test_lru_outside_native_runtime_bounds_fails():
@@ -82,7 +87,7 @@ def test_malformed_code_bin_fails_closed():
 
 
 def test_truncated_method_record_fails_closed():
-    truncated = struct.pack("<HHIIHIII", 4, 1, 8, 0, 1, 0, 4, 8) + b"xx"
+    truncated = struct.pack("<HHIIHIII", 4, 1, 8, 0, 3, 0, 4, 8) + b"xx"
     checks, _ = run_audit(json.dumps(valid_config()).encode(), True, truncated)
     assert any(not ok and "protected method records" in msg for ok, msg in checks)
 
