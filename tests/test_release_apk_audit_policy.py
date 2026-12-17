@@ -89,7 +89,7 @@ def test_malformed_code_bin_fails_closed():
 def test_truncated_method_record_fails_closed():
     truncated = struct.pack("<HHIIHIII", 4, 1, 8, 0, 3, 0, 4, 8) + b"xx"
     checks, _ = run_audit(json.dumps(valid_config()).encode(), True, truncated)
-    assert any(not ok and "protected method records" in msg for ok, msg in checks)
+    assert any(not ok and "not anchor-only" in msg for ok, msg in checks)
 
 
 def test_malformed_final_config_fails_closed():
