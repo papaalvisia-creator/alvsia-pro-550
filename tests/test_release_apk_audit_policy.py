@@ -15,7 +15,10 @@ SPEC.loader.exec_module(MODULE)
 def valid_code_bin(method_count=1):
     # XOP v4: u16 version, u16 dex-record count, u32 offset, then
     # u32 dex ordinal + u16 protected method count + opaque method records.
-    return struct.pack("<HHIIH", 4, 1, 8, 0, method_count) + b"method-record"
+    blob = struct.pack("<IH", 0, method_count)
+    for index in range(method_count):
+        blob += struct.pack("<III", index, 4, 2) + b"\\x00\\x00"
+    return struct.pack("<HHI", 4, 1, 8) + blob
 
 
 def valid_config(vmp_lru=32):
@@ -78,6 +81,12 @@ def test_malformed_code_bin_fails_closed():
     assert any(not ok and "protected method records" in msg for ok, msg in checks)
 
 
+def test_truncated_method_record_fails_closed():
+    truncated = struct.pack("<HHIIHIII", 4, 1, 8, 0, 1, 0, 4, 8) + b"xx"
+    checks, _ = run_audit(json.dumps(valid_config()).encode(), True, truncated)
+    assert any(not ok and "protected method records" in msg for ok, msg in checks)
+
+
 def test_malformed_final_config_fails_closed():
     checks, _ = run_audit(b"{not-json", required=True)
     assert checks and checks[0] == (False, "Xop protector config is valid JSON")
@@ -90,5 +99,6 @@ if __name__ == "__main__":
     test_lru_outside_native_runtime_bounds_fails()
     test_empty_code_bin_fails_even_when_hmac_fields_are_populated()
     test_malformed_code_bin_fails_closed()
+    test_truncated_method_record_fails_closed()
     test_malformed_final_config_fails_closed()
     print("RELEASE APK AUDIT POLICY: PASS")
