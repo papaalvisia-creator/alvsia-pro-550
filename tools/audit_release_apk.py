@@ -219,7 +219,7 @@ def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report:
         return
     # Runtime source confirms vmp_lru is the decrypted-image LRU capacity,
     # not an enable/disable switch. The native runtime clamps it to [1, 256].
-    check(isinstance(xop_config.get("vmp_lru"), int)
+    check(type(xop_config.get("vmp_lru")) is int
           and 1 <= xop_config.get("vmp_lru") <= 256,
           "Xop VMP image-cache capacity is within runtime bounds")
     check(bool(re.fullmatch(r"[0-9a-f]{64}", str(xop_config.get("_hmac", "")))),
