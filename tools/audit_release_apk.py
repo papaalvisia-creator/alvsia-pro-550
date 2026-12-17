@@ -10,6 +10,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+MIN_TRUE_VMP_METHODS = 3  # Reject anchor-only VMP builds.
+
 EXPECTED_SEALED = {
     "alvsia_bridge_impl.alv",
     "alvsia_metadata.alv",
@@ -207,10 +209,10 @@ def _audit_code_bin(code_bin_bytes: bytes | None, check, report: list[str]) -> N
             if not valid or cursor != boundary:
                 valid = False
                 break
-    check(valid and method_total > 0,
-          "Xop code.bin v4 contains structurally valid protected method records")
+    check(valid and method_total >= MIN_TRUE_VMP_METHODS,
+          f"Xop code.bin v4 protects at least {MIN_TRUE_VMP_METHODS} methods (not anchor-only)")
     if valid:
-        report.append(f"INFO Xop True-VMP code.bin dex_records={dex_count} protected_methods={method_total}")
+        report.append(f"INFO Xop True-VMP code.bin dex_records={dex_count} protected_methods={method_total} required_minimum={MIN_TRUE_VMP_METHODS}")
     else:
         report.append("INFO Xop code.bin failed v4 structure validation")
 
