@@ -167,9 +167,42 @@ def _manifest_declares_permission(data: bytes, permission: str) -> bool:
     return False
 
 
+def _audit_code_bin(code_bin_bytes: bytes | None, check, report: list[str]) -> None:
+    """Validate the XOP code.bin v4 structure; size is proportional to selected methods."""
+    if code_bin_bytes is None:
+        check(False, "Xop protected code payload packaged")
+        return
+    if len(code_bin_bytes) < 10:
+        check(False, "Xop code.bin v4 header and method records are valid")
+        return
+    import struct
+    version, dex_count = struct.unpack_from("<HH", code_bin_bytes, 0)
+    header_size = 4 + 4 * dex_count
+    valid = version == 4 and 1 <= dex_count <= 64 and header_size <= len(code_bin_bytes)
+    offsets = []
+    if valid:
+        offsets = list(struct.unpack_from("<" + "I" * dex_count, code_bin_bytes, 4))
+        valid = all(header_size <= off <= len(code_bin_bytes) - 6 for off in offsets)
+        valid = valid and offsets == sorted(set(offsets))
+    method_total = 0
+    if valid:
+        for off in offsets:
+            _dex_number, method_count = struct.unpack_from("<IH", code_bin_bytes, off)
+            if method_count < 1:
+                valid = False
+                break
+            method_total += method_count
+    check(valid and method_total > 0,
+          "Xop code.bin v4 contains structurally valid protected method records")
+    if valid:
+        report.append(f"INFO Xop True-VMP code.bin dex_records={dex_count} protected_methods={method_total}")
+    else:
+        report.append("INFO Xop code.bin failed v4 structure validation")
+
+
 def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report: list[str],
                       code_bin_bytes: bytes | None = None) -> None:
-    """Fail closed on plaintext config and undersized/missing native code payload."""
+    """Validate runtime-readable XOP metadata and actual protected method records."""
     if config_bytes is None:
         if required:
             check(False, "Xop protector config packaged")
@@ -184,14 +217,14 @@ def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report:
     check(isinstance(xop_config, dict), "Xop protector config is valid JSON")
     if not isinstance(xop_config, dict):
         return
-    # The runtime currently parses this JSON metadata and checks its HMAC fields;
-    # JSON visibility alone is not proof that the protector can be bypassed.
+    # Runtime source confirms vmp_lru is the decrypted-image LRU capacity,
+    # not an enable/disable switch. The native runtime clamps it to [1, 256].
+    check(isinstance(xop_config.get("vmp_lru"), int)
+          and 1 <= xop_config.get("vmp_lru") <= 256,
+          "Xop VMP image-cache capacity is within runtime bounds")
     check(bool(re.fullmatch(r"[0-9a-f]{64}", str(xop_config.get("_hmac", "")))),
           "Xop config integrity HMAC is populated")
-    check(isinstance(xop_config.get("vmp_lru"), int) and xop_config.get("vmp_lru") != 32,
-          "Xop True-VMP configuration is active (vmp_lru != 32)")
-    check(code_bin_bytes is not None and len(code_bin_bytes) >= 1_000_000,
-          "Xop protected code payload is at least 1 MB")
+    _audit_code_bin(code_bin_bytes, check, report)
     report.append("INFO Xop config is runtime-readable JSON; verify native _hmac enforcement rather than treating JSON secrecy as a security control")
     check(xop_config.get("protect_so") is True, "Xop native SO protection enabled")
     check(xop_config.get("detect_proxy") is True and xop_config.get("net_guard") is True,
@@ -201,7 +234,7 @@ def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report:
     for hmac_name in ("dex_hmac", "code_hmac", "code_methods_hmac"):
         check(bool(re.fullmatch(r"[0-9a-f]{64}", str(xop_config.get(hmac_name, "")))),
               f"Xop {hmac_name} is a populated SHA-256 HMAC")
-    check(bool(re.fullmatch(r"[0-9a-f]{64}", str(xop_config.get("app_sign_sha256", "")))),
+    check(bool(re.fullmatch(r"[0-9a-f]{64}", str(xop_config.get("app_sign_sha256", ""))),
           "Xop application signing certificate fingerprint is populated")
     report.append("INFO insns_xor_key is a legacy field; native instruction protection is AES-GCM")
     check(xop_config.get("encrypt_assets") is True, "Xop asset encryption enabled")
