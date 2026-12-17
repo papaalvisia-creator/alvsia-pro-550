@@ -30,7 +30,7 @@ jobs:
         run: php -l panel-migration/api/operation_grant.php
       - name: Ensure private key material is not tracked
         run: |
-          if git ls-files | grep -E '(^|/)operation_grant_private\.pem$|(^|/)\.private/.*\.(pem|key)
+          if git ls-files | grep -E '(^|/)operation_grant_private\.pem$|(^|/)\.private/.*\.(pem|key)$'; then
             echo "Private signing key files must never be committed"
             exit 1
           fi
