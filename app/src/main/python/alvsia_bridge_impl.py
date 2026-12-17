@@ -112,56 +112,6 @@ def run_tool(module_id, sub_id, input_path, out_root, engine_dir, jars_dir):
         grant_operation = route[1]
         core._alvsia_require_operation((grant_operation,))
 
-        # Previously-pending subtools: granted under their module's operation set.
-            "apk_compare_resource_diff", "pak_selective_extract",
-            "mini_obb_zsdic_adapter", "gamepatch_obb_repacker",
-            "lua_protect_compile", "lua_round_trip_validator",
-            "crypto_output_validator", "modding_uasset_uexp_inspector",
-            "modding_ue4_string_id_extractor", "modding_skin_pair_finder",
-            "modding_zsdic_analyzer", "modding_offset_size_fixer",
-            "modding_resource_mapping_recovery", "native_xref_reference_analyzer",
-            "workspace_file_manager", "workspace_resume_cancel_progress",
-            "apk_resource_table_inspector", "native_authorized_runtime_trace",
-            "lab_engine_registry", "lab_regression_diff_compare",
-            "lab_large_file_benchmark",
-        ):
-            pending_grant_map = {
-                "apk_compare_resource_diff": "apk_audit",
-                "apk_resource_table_inspector": "apk_audit",
-                "pak_selective_extract": "pak_tools",
-                "mini_obb_zsdic_adapter": "obb_tools",
-                "gamepatch_obb_repacker": "obb_tools",
-                "lua_protect_compile": "lua_tools",
-                "lua_round_trip_validator": "lua_tools",
-                "crypto_output_validator": "decrypt_engine",
-                "modding_uasset_uexp_inspector": "pak_tools",
-                "modding_ue4_string_id_extractor": "pak_tools",
-                "modding_skin_pair_finder": "pak_tools",
-                "modding_zsdic_analyzer": "pak_tools",
-                "modding_offset_size_fixer": "pak_tools",
-                "modding_resource_mapping_recovery": "pak_tools",
-                "native_xref_reference_analyzer": "so_analyzer",
-                "native_authorized_runtime_trace": "so_analyzer",
-                "workspace_file_manager": "workspace",
-                "workspace_resume_cancel_progress": "workspace",
-                "lab_engine_registry": "xor_suite",
-                "lab_regression_diff_compare": "xor_suite",
-                "lab_large_file_benchmark": "xor_suite",
-            }
-            grant_operation = pending_grant_map[sid_l]
-        else:
-            grant_operation = {
-                1: "pak_tools", 2: "pak_tools", 3: "pak_tools", 4: "obb_tools",
-                5: "lua_tools", 6: "file_scan", 7: "workspace", 8: "export_report",
-                9: "rebrand", 10: "so_analyzer", 11: "frida_tracer", 12: "xor_suite",
-                13: "decrypt_engine", 14: "pak_tools", 15: "string_recover",
-                16: "lua_inject", 17: "anti_re_audit", 18: "lua_protector",
-                19: "alvsia_private_tool"
-            }.get(mid)
-        if not grant_operation:
-            return "X AUTH: module/subtool has no Unaux grant mapping"
-        core._alvsia_require_operation((grant_operation,))
-
         # Previously-pending subtools: dedicated fail-closed adapters that
         # always produce and verify a real output artifact.
         _PENDING_IDS = frozenset((
