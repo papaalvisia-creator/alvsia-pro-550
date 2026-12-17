@@ -54,3 +54,12 @@ def test_python_grant_proofs_are_cleared_after_each_dispatch():
     assert '"_alvsia_clear_operation_proof"' in runner
     assert '"_alv_clear_operation_proof"' in runner
     assert "Remove both" in runner
+
+def test_private_signing_key_directory_is_denied_by_apache():
+    api_rules = (ROOT / "panel-migration/api/.htaccess").read_text()
+    private_rules = (ROOT / "panel-migration/api/.private/.htaccess").read_text()
+    php = (ROOT / "panel-migration/api/operation_grant.php").read_text()
+    assert "Options -Indexes" in api_rules
+    assert "Require all denied" in private_rules
+    assert "Deny from all" in private_rules
+    assert "ALVSIA_GRANT_PRIVATE_KEY_PATH" in php
