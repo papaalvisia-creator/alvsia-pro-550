@@ -1,4 +1,13 @@
 pluginManagement {
+    // Resolve Chaquopy's published implementation module directly. This avoids
+    // relying on the separate plugin-marker artifact during Maven mirror hiccups.
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "com.chaquo.python") {
+                useModule("com.chaquo.python:gradle:${requested.version}")
+            }
+        }
+    }
     repositories {
         google()
         mavenCentral()
