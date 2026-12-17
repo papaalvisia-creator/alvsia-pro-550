@@ -48,3 +48,9 @@ def test_every_grant_route_is_accepted_by_unaux_endpoint():
     assert client_operations <= server_allowed, (
         f"client grants not accepted by Unaux: {sorted(client_operations-server_allowed)}"
     )
+
+def test_python_grant_proofs_are_cleared_after_each_dispatch():
+    runner = (ROOT / "app/src/main/java/com/alvsia/pro/tool/PythonBridgeRunner.kt").read_text()
+    assert '"_alvsia_clear_operation_proof"' in runner
+    assert '"_alv_clear_operation_proof"' in runner
+    assert "Remove both" in runner
