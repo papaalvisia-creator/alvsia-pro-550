@@ -43,16 +43,3 @@ jobs:
           test -s panel-migration/api/.htaccess
           test -s panel-migration/api/.private/.htaccess
           grep -Fq "Require all denied" panel-migration/api/.private/.htaccess
-; then
-            echo "Private signing key files must never be committed"
-            exit 1
-          fi
-          if grep -E -- '-----BEGIN (RSA )?PRIVATE KEY-----' panel-migration/api/operation_grant.php; then
-            echo "Private key material must never be committed"
-            exit 1
-          fi
-      - name: Verify Apache blocks direct access to signing key directory
-        run: |
-          test -s panel-migration/api/.htaccess
-          test -s panel-migration/api/.private/.htaccess
-          grep -Fq "Require all denied" panel-migration/api/.private/.htaccess
