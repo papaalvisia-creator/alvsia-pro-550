@@ -234,7 +234,7 @@ def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report:
     for hmac_name in ("dex_hmac", "code_hmac", "code_methods_hmac"):
         check(bool(re.fullmatch(r"[0-9a-f]{64}", str(xop_config.get(hmac_name, "")))),
               f"Xop {hmac_name} is a populated SHA-256 HMAC")
-    check(bool(re.fullmatch(r"[0-9a-f]{64}", str(xop_config.get("app_sign_sha256", ""))),
+    check(bool(re.fullmatch(r"[0-9a-f]{64}", str(xop_config.get("app_sign_sha256", "")))),
           "Xop application signing certificate fingerprint is populated")
     report.append("INFO insns_xor_key is a legacy field; native instruction protection is AES-GCM")
     check(xop_config.get("encrypt_assets") is True, "Xop asset encryption enabled")
