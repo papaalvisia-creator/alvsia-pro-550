@@ -104,18 +104,15 @@ def run_tool(module_id, sub_id, input_path, out_root, engine_dir, jars_dir):
         mid = int(module_id)
         sid = str(sub_id)
 
-        # Every tool dispatch requires a server-signed grant from the active Unaux panel.
-        sid_l = sid.strip().lower()
-        if sid_l.startswith("skin_obb"):
-            grant_operation = "skin_obb"
-        elif sid_l.startswith("game_patch"):
-            grant_operation = "game_patch"
-        elif sid_l in ("audit_apk", "apk_audit"):
-            grant_operation = "apk_audit"
-        elif sid_l.startswith(("priv_", "sm4_")) or sid_l in ("url_scan_so", "pubg_lua_convert"):
-            grant_operation = "alvsia_private_tool"
-        elif sid_l in (
-            # Previously-pending subtools: granted under their module's operation set.
+        # Every visible submenu has an explicit menu-scoped Unaux grant.
+        # Keep this table identical to Kotlin OperationGrants.routes.
+        route = _GRANT_ROUTES.get(sid.strip().lower())
+        if route is None or route[0] != mid:
+            return "X AUTH: module/subtool has no Unaux grant mapping"
+        grant_operation = route[1]
+        core._alvsia_require_operation((grant_operation,))
+
+        # Previously-pending subtools: granted under their module's operation set.
             "apk_compare_resource_diff", "pak_selective_extract",
             "mini_obb_zsdic_adapter", "gamepatch_obb_repacker",
             "lua_protect_compile", "lua_round_trip_validator",
