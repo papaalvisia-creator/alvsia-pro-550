@@ -35,7 +35,7 @@ def test_final_missing_config_fails_closed():
     assert report == []
 
 
-def test_plaintext_final_config_fails_closed_even_when_flags_look_valid():
+def test_valid_runtime_json_config_requires_active_vmp_and_code_payload():
     config = {
         "protect_so": True,
         "detect_proxy": True,
@@ -48,11 +48,32 @@ def test_plaintext_final_config_fails_closed_even_when_flags_look_valid():
         "app_sign_sha256": "d" * 64,
         "encrypt_assets": True,
         "vmp_lru": 64,
+        "_hmac": "e" * 64,
+    }
+    import json
+    checks, report = run_audit(json.dumps(config).encode(), required=True, code_bin_bytes=b"x" * 1_000_000)
+    assert checks and all(ok for ok, _ in checks)
+    assert any("runtime-readable JSON" in item for item in report)
+
+
+def test_disabled_vmp_configuration_fails_closed():
+    config = {
+        "protect_so": True,
+        "detect_proxy": True,
+        "net_guard": True,
+        "so_decrypt_mode": "lazy",
+        "rasp_action": 2,
+        "dex_hmac": "a" * 64,
+        "code_hmac": "b" * 64,
+        "code_methods_hmac": "c" * 64,
+        "app_sign_sha256": "d" * 64,
+        "encrypt_assets": True,
+        "vmp_lru": 32,
+        "_hmac": "e" * 64,
     }
     import json
     checks, _ = run_audit(json.dumps(config).encode(), required=True, code_bin_bytes=b"x" * 1_000_000)
-    assert any(not ok and "sealed" in message for ok, message in checks)
-    assert any(ok and "at least 1 MB" in message for ok, message in checks)
+    assert any(not ok and "vmp_lru" in message for ok, message in checks)
 
 
 def test_small_code_payload_fails_closed():
@@ -68,6 +89,7 @@ def test_small_code_payload_fails_closed():
         "app_sign_sha256": "d" * 64,
         "encrypt_assets": True,
         "vmp_lru": 64,
+        "_hmac": "e" * 64,
     }
     import json
     checks, _ = run_audit(json.dumps(config).encode(), required=True, code_bin_bytes=b"tiny")
@@ -82,7 +104,8 @@ def test_malformed_final_config_fails_closed():
 if __name__ == "__main__":
     test_baseline_missing_config_is_deferred_not_failed()
     test_final_missing_config_fails_closed()
-    test_plaintext_final_config_fails_closed_even_when_flags_look_valid()
+    test_valid_runtime_json_config_requires_active_vmp_and_code_payload()
+    test_disabled_vmp_configuration_fails_closed()
     test_small_code_payload_fails_closed()
     test_malformed_final_config_fails_closed()
     print("RELEASE APK AUDIT POLICY: PASS")
