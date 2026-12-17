@@ -86,7 +86,8 @@ try {
   if($ban->get_result()->fetch_assoc()) grant_fail(403,'device_banned');
  } catch(Throwable $e) { grant_fail(503,'device_check_unavailable'); }
  if(function_exists('is_ip_banned')) { $ip=function_exists('client_ip')?client_ip():($_SERVER['REMOTE_ADDR']??''); if(is_ip_banned($ip)) grant_fail(403,'access_denied'); }
- $privatePath=__DIR__.'/.private/operation_grant_private.pem';
+ $configuredPrivatePath=getenv('ALVSIA_GRANT_PRIVATE_KEY_PATH');
+ $privatePath=is_string($configuredPrivatePath)&&trim($configuredPrivatePath)!==''?trim($configuredPrivatePath):__DIR__.'/.private/operation_grant_private.pem';
  if(!is_file($privatePath)||!is_readable($privatePath)) grant_fail(503,'grant_signing_key_missing');
  $privatePem=file_get_contents($privatePath); $privateKey=$privatePem?openssl_pkey_get_private($privatePem):false;
  if($privateKey===false) grant_fail(503,'grant_signing_key_invalid');
