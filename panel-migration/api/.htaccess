@@ -1,0 +1,14 @@
+Options -Indexes
+
+# Included PHP configuration must never be directly downloadable.
+<IfModule mod_authz_core.c>
+  <FilesMatch "^(?:\.htaccess|config(?:\.local)?\.php|auth_adapter(?:\.example)?\.php|.*\.(?:pem|key))$">
+    Require all denied
+  </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+  <FilesMatch "^(?:\.htaccess|config(?:\.local)?\.php|auth_adapter(?:\.example)?\.php|.*\.(?:pem|key))$">
+    Order allow,deny
+    Deny from all
+  </FilesMatch>
+</IfModule>
