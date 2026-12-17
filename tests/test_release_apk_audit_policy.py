@@ -17,7 +17,7 @@ def valid_code_bin(method_count=1):
     # u32 dex ordinal + u16 protected method count + opaque method records.
     blob = struct.pack("<IH", 0, method_count)
     for index in range(method_count):
-        blob += struct.pack("<III", index, 4, 2) + b"\\x00\\x00"
+        blob += struct.pack("<III", index, 4, 2) + b"\x00\x00"
     return struct.pack("<HHI", 4, 1, 8) + blob
 
 
