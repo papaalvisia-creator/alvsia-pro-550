@@ -2,7 +2,7 @@ name: ALVSIA release safety audit
 
 on:
   push:
-    branches: [main, release/5.5.2-19-module-redesign]
+    branches: [main, release/5.5.2-19-module-redesign, security/fix-604-release-audit-20261217]
   pull_request:
     branches: [main, feat/smart-premium-10x59-ui-refresh-20261124]
 
