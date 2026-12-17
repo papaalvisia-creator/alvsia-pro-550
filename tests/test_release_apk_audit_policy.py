@@ -100,7 +100,8 @@ def test_malformed_final_config_fails_closed():
 if __name__ == "__main__":
     test_baseline_missing_config_is_deferred_not_failed()
     test_final_missing_config_fails_closed()
-    test_runtime_default_lru_32_is_valid_and_small_real_vmp_payload_passes()
+    test_runtime_default_lru_32_and_three_real_vmp_methods_pass()
+    test_single_anchor_method_is_not_enough_for_release()
     test_lru_outside_native_runtime_bounds_fails()
     test_empty_code_bin_fails_even_when_hmac_fields_are_populated()
     test_malformed_code_bin_fails_closed()
