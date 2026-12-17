@@ -26,5 +26,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Test fail-closed APK audit policy
+        run: python3 tests/test_release_apk_audit_policy.py
       - name: Gradle lint
         run: ./gradlew :app:lintRelease --no-daemon
