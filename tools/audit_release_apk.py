@@ -186,12 +186,27 @@ def _audit_code_bin(code_bin_bytes: bytes | None, check, report: list[str]) -> N
         valid = valid and offsets == sorted(set(offsets))
     method_total = 0
     if valid:
-        for off in offsets:
-            _dex_number, method_count = struct.unpack_from("<IH", code_bin_bytes, off)
-            if method_count < 1:
+        for index, off in enumerate(offsets):
+            boundary = offsets[index + 1] if index + 1 < len(offsets) else len(code_bin_bytes)
+            dex_number, method_count = struct.unpack_from("<IH", code_bin_bytes, off)
+            if dex_number > 64 or method_count < 1:
                 valid = False
                 break
+            cursor = off + 6
             method_total += method_count
+            for _ in range(method_count):
+                if cursor + 12 > boundary:
+                    valid = False
+                    break
+                _method_index, plain_size, insns_size = struct.unpack_from("<III", code_bin_bytes, cursor)
+                cursor += 12
+                if plain_size < 1 or insns_size < 1 or cursor + insns_size > boundary:
+                    valid = False
+                    break
+                cursor += insns_size
+            if not valid or cursor != boundary:
+                valid = False
+                break
     check(valid and method_total > 0,
           "Xop code.bin v4 contains structurally valid protected method records")
     if valid:
