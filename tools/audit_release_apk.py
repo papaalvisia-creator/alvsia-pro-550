@@ -173,7 +173,7 @@ def _audit_code_bin(code_bin_bytes: bytes | None, check, report: list[str]) -> N
         check(False, "Xop protected code payload packaged")
         return
     if len(code_bin_bytes) < 10:
-        check(False, "Xop code.bin v4 header and method records are valid")
+        check(False, "Xop code.bin v4 contains structurally valid protected method records")
         return
     import struct
     version, dex_count = struct.unpack_from("<HH", code_bin_bytes, 0)
