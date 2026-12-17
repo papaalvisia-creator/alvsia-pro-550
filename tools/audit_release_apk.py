@@ -167,8 +167,9 @@ def _manifest_declares_permission(data: bytes, permission: str) -> bool:
     return False
 
 
-def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report: list[str]) -> None:
-    """Validate Xop settings only after packaging; baseline absence is informational."""
+def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report: list[str],
+                      code_bin_bytes: bytes | None = None) -> None:
+    """Fail closed on plaintext config and undersized/missing native code payload."""
     if config_bytes is None:
         if required:
             check(False, "Xop protector config packaged")
@@ -182,7 +183,16 @@ def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report:
         xop_config = None
     check(isinstance(xop_config, dict), "Xop protector config is valid JSON")
     if not isinstance(xop_config, dict):
+        # The sealed format must be documented and independently verifiable before
+        # a non-JSON blob can be approved. Never equate opaque bytes with encryption.
+        check(False, "Xop protector config sealed format independently verified")
         return
+    # A final APK must not expose protector settings as editable plaintext JSON.
+    check(False, "Xop protector config is sealed (plaintext JSON detected)")
+    check(isinstance(xop_config.get("vmp_lru"), int) and xop_config.get("vmp_lru") != 32,
+          "Xop True-VMP configuration is active (vmp_lru != 32)")
+    check(code_bin_bytes is not None and len(code_bin_bytes) >= 1_000_000,
+          "Xop protected code payload is at least 1 MB")
     check(xop_config.get("protect_so") is True, "Xop native SO protection enabled")
     check(xop_config.get("detect_proxy") is True and xop_config.get("net_guard") is True,
           "Xop proxy detection and NetGuard enabled")
@@ -219,7 +229,10 @@ def main() -> int:
             names = set(outer.namelist())
             xop_config_name = "assets/protector/config.json"
             config_bytes = outer.read(xop_config_name) if xop_config_name in names else None
-            _audit_xop_config(config_bytes, REQUIRE_XOP_PROVENANCE, check, report)
+            code_bin_name = "assets/protector/code.bin"
+            code_bin_bytes = outer.read(code_bin_name) if code_bin_name in names else None
+            _audit_xop_config(config_bytes, REQUIRE_XOP_PROVENANCE, check, report,
+                              code_bin_bytes=code_bin_bytes)
             version_metadata = sorted(
                 n for n in names
                 if n.startswith("META-INF/") and n.lower().endswith(".version")
@@ -232,6 +245,10 @@ def main() -> int:
             check(not packaged_forbidden,
                   "sensitive local rebrand/build metadata absent from APK" if not packaged_forbidden
                   else "forbidden APK metadata entries: " + ", ".join(packaged_forbidden))
+            dex_entries = sorted(n for n in names if re.fullmatch(r"classes(?:[2-9][0-9]*)?\\.dex", n))
+            check(bool(dex_entries), "at least one DEX payload packaged")
+            report.append(f"INFO DEX payload count={len(dex_entries)}")
+            check(code_bin_bytes is not None, "Xop protected code payload packaged")
             check("lib/arm64-v8a/librasp_guard.so" in names, "native RASP library packaged")
             unluac_entry = "lib/arm64-v8a/libunluac-cli.so"
             check(unluac_entry in names, "Android ARM64 Smart Lua native decompiler packaged")
