@@ -63,7 +63,7 @@ def test_final_missing_config_fails_closed():
 def test_runtime_default_lru_32_and_three_real_vmp_methods_pass():
     checks, report = run_audit(json.dumps(valid_config(32)).encode(), True, valid_code_bin())
     assert checks and all(ok for ok, _ in checks), checks
-    assert any("protected_methods=1" in item for item in report)
+    assert any("protected_methods=3" in item for item in report)
 
 
 def test_single_anchor_method_is_not_enough_for_release():
