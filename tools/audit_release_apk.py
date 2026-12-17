@@ -245,7 +245,7 @@ def main() -> int:
             check(not packaged_forbidden,
                   "sensitive local rebrand/build metadata absent from APK" if not packaged_forbidden
                   else "forbidden APK metadata entries: " + ", ".join(packaged_forbidden))
-            dex_entries = sorted(n for n in names if re.fullmatch(r"classes(?:[2-9][0-9]*)?\\.dex", n))
+            dex_entries = sorted(n for n in names if re.fullmatch(r"classes(?:[2-9][0-9]*)?\.dex", n))
             check(bool(dex_entries), "at least one DEX payload packaged")
             report.append(f"INFO DEX payload count={len(dex_entries)}")
             check(code_bin_bytes is not None, "Xop protected code payload packaged")
