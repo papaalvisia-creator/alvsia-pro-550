@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-ALVSIA PRO 5.5.2 — bridge for the 19-module catalog.
-Modules 1-19 retain stable menu IDs and authenticated operation grants.
+ALVSIA SMART PREMIUM — bridge for the 10-menu / 59-submenu catalog.
+Every submenu uses an explicit, menu-scoped server-signed operation grant.
 """
 from __future__ import annotations
 import os
@@ -24,6 +24,68 @@ def _valid_apk_session():
     except Exception:
         return False
 
+_GRANT_ROUTES = {
+    "apk_structure_inspector": (1, "apk_audit"),
+    "apk_manifest_permission_audit": (1, "apk_audit"),
+    "apk_dex_bytecode_inspector": (1, "apk_audit"),
+    "apk_resource_table_inspector": (1, "apk_audit"),
+    "apk_compare_resource_diff": (1, "apk_audit"),
+    "apk_signature_integrity_verify": (1, "apk_audit"),
+    "pak_profile_fingerprint": (2, "pak_tools"),
+    "pak_explorer_info": (2, "pak_tools"),
+    "pak_extract_unpak": (2, "pak_tools"),
+    "pak_selective_extract": (2, "pak_tools"),
+    "pak_entry_compare_replace": (2, "pak_tools"),
+    "pak_rebuild_repack": (2, "pak_tools"),
+    "pak_compact_rebuild_verify": (2, "pak_tools"),
+    "obb_format_inspector": (3, "obb_tools"),
+    "obb_extractor": (3, "obb_tools"),
+    "mini_obb_zsdic_adapter": (3, "obb_tools"),
+    "gamepatch_obb_repacker": (3, "game_patch"),
+    "obb_integrity_pair_validator": (3, "obb_tools"),
+    "lua_smart_analyze": (4, "lua_tools"),
+    "lua_vm_version_detector": (4, "lua_tools"),
+    "lua_bytecode_inspector": (4, "lua_tools"),
+    "lua_smart_decompile": (4, "lua_tools"),
+    "lua_recovery_normalize": (4, "lua_tools"),
+    "lua_t24_bgmi_pubg_converter": (4, "lua_tools"),
+    "lua_protect_compile": (4, "lua_protector"),
+    "lua_custom_inject": (4, "lua_inject"),
+    "lua_round_trip_validator": (4, "lua_tools"),
+    "crypto_xor_multi_xor": (5, "xor_suite"),
+    "crypto_aes_candidate_transform": (5, "decrypt_engine"),
+    "crypto_sm4_engine": (5, "decrypt_engine"),
+    "crypto_zuc_engine": (5, "decrypt_engine"),
+    "crypto_key_pattern_scanner": (5, "alvsia_private_tool"),
+    "crypto_output_validator": (5, "decrypt_engine"),
+    "forensics_universal_file_detection": (6, "file_scan"),
+    "forensics_file_signature_hash": (6, "file_scan"),
+    "forensics_string_url_recovery": (6, "string_recover"),
+    "forensics_entropy_region": (6, "file_scan"),
+    "forensics_hex_structure_viewer": (6, "file_scan"),
+    "forensics_evidence_report": (6, "export_report"),
+    "modding_uasset_uexp_inspector": (7, "file_scan"),
+    "modding_ue4_string_id_extractor": (7, "string_recover"),
+    "modding_skin_pair_finder": (7, "skin_obb"),
+    "modding_zsdic_analyzer": (7, "obb_tools"),
+    "modding_offset_size_fixer": (7, "game_patch"),
+    "modding_resource_mapping_recovery": (7, "game_patch"),
+    "native_elf_so_inspector": (8, "so_analyzer"),
+    "native_strings_symbols": (8, "string_recover"),
+    "native_abi_dependency_report": (8, "so_analyzer"),
+    "native_xref_reference_analyzer": (8, "so_analyzer"),
+    "native_authorized_runtime_trace": (8, "frida_tracer"),
+    "workspace_file_manager": (9, "workspace"),
+    "workspace_recent_files_favorites": (9, "workspace"),
+    "workspace_batch_job_queue": (9, "workspace"),
+    "workspace_resume_cancel_progress": (9, "workspace"),
+    "workspace_output_browser_history": (9, "export_report"),
+    "lab_engine_registry": (10, "workspace"),
+    "lab_engine_self_test": (10, "workspace"),
+    "lab_regression_diff_compare": (10, "anti_re_audit"),
+    "lab_large_file_benchmark": (10, "workspace"),
+}
+
 def run_tool(module_id, sub_id, input_path, out_root, engine_dir, jars_dir):
     lines = []
     try:
@@ -42,65 +104,13 @@ def run_tool(module_id, sub_id, input_path, out_root, engine_dir, jars_dir):
         mid = int(module_id)
         sid = str(sub_id)
 
-        # Every tool dispatch requires a server-signed grant from the active Unaux panel.
+        # Every visible submenu has an explicit menu-scoped Unaux grant.
+        # Keep this table identical to Kotlin OperationGrants.routes.
         sid_l = sid.strip().lower()
-        if sid_l.startswith("skin_obb"):
-            grant_operation = "skin_obb"
-        elif sid_l.startswith("game_patch"):
-            grant_operation = "game_patch"
-        elif sid_l in ("audit_apk", "apk_audit"):
-            grant_operation = "apk_audit"
-        elif sid_l.startswith(("priv_", "sm4_")) or sid_l in ("url_scan_so", "pubg_lua_convert"):
-            grant_operation = "alvsia_private_tool"
-        elif sid_l in (
-            # Previously-pending subtools: granted under their module's operation set.
-            "apk_compare_resource_diff", "pak_selective_extract",
-            "mini_obb_zsdic_adapter", "gamepatch_obb_repacker",
-            "lua_protect_compile", "lua_round_trip_validator",
-            "crypto_output_validator", "modding_uasset_uexp_inspector",
-            "modding_ue4_string_id_extractor", "modding_skin_pair_finder",
-            "modding_zsdic_analyzer", "modding_offset_size_fixer",
-            "modding_resource_mapping_recovery", "native_xref_reference_analyzer",
-            "workspace_file_manager", "workspace_resume_cancel_progress",
-            "apk_resource_table_inspector", "native_authorized_runtime_trace",
-            "lab_engine_registry", "lab_regression_diff_compare",
-            "lab_large_file_benchmark",
-        ):
-            pending_grant_map = {
-                "apk_compare_resource_diff": "apk_audit",
-                "apk_resource_table_inspector": "apk_audit",
-                "pak_selective_extract": "pak_tools",
-                "mini_obb_zsdic_adapter": "obb_tools",
-                "gamepatch_obb_repacker": "obb_tools",
-                "lua_protect_compile": "lua_tools",
-                "lua_round_trip_validator": "lua_tools",
-                "crypto_output_validator": "decrypt_engine",
-                "modding_uasset_uexp_inspector": "pak_tools",
-                "modding_ue4_string_id_extractor": "pak_tools",
-                "modding_skin_pair_finder": "pak_tools",
-                "modding_zsdic_analyzer": "pak_tools",
-                "modding_offset_size_fixer": "pak_tools",
-                "modding_resource_mapping_recovery": "pak_tools",
-                "native_xref_reference_analyzer": "so_analyzer",
-                "native_authorized_runtime_trace": "so_analyzer",
-                "workspace_file_manager": "workspace",
-                "workspace_resume_cancel_progress": "workspace",
-                "lab_engine_registry": "xor_suite",
-                "lab_regression_diff_compare": "xor_suite",
-                "lab_large_file_benchmark": "xor_suite",
-            }
-            grant_operation = pending_grant_map[sid_l]
-        else:
-            grant_operation = {
-                1: "pak_tools", 2: "pak_tools", 3: "pak_tools", 4: "obb_tools",
-                5: "lua_tools", 6: "file_scan", 7: "workspace", 8: "export_report",
-                9: "rebrand", 10: "so_analyzer", 11: "frida_tracer", 12: "xor_suite",
-                13: "decrypt_engine", 14: "pak_tools", 15: "string_recover",
-                16: "lua_inject", 17: "anti_re_audit", 18: "lua_protector",
-                19: "alvsia_private_tool"
-            }.get(mid)
-        if not grant_operation:
+        route = _GRANT_ROUTES.get(sid_l)
+        if route is None or route[0] != mid:
             return "X AUTH: module/subtool has no Unaux grant mapping"
+        grant_operation = route[1]
         core._alvsia_require_operation((grant_operation,))
 
         # Previously-pending subtools: dedicated fail-closed adapters that

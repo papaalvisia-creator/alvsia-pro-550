@@ -2,9 +2,9 @@ name: ALVSIA release safety audit
 
 on:
   push:
-    branches: [main, release/5.5.2-19-module-redesign]
+    branches: [main, release/5.5.2-19-module-redesign, security/fix-604-release-audit-20261217]
   pull_request:
-    branches: [main]
+    branches: [main, feat/smart-premium-10x59-ui-refresh-20261124]
 
 permissions:
   contents: read
@@ -19,12 +19,22 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Validate 19-module catalog and security baseline
+      - name: Validate 10-menu / 59-submenu release baseline
         run: python3 scripts/release_safety_audit.py
+      - name: Install pytest for catalog contract tests
+        run: python3 -m pip install --disable-pip-version-check pytest
+      - name: Validate 10-menu / 59-submenu contract
+        run: python3 -m pytest -q tests/test_smart_premium_10x59_contract.py
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - name: Test fail-closed APK audit policy
+        run: python3 tests/test_release_apk_audit_policy.py
+      - name: Verify all 59 Unaux grant routes
+        run: python3 -m pytest -q tests/test_operation_grant_catalog.py
+      - name: Compile modified Python bridge
+        run: python3 -m py_compile app/src/main/python/alvsia_bridge_impl.py
       - name: Gradle lint
         run: ./gradlew :app:lintRelease --no-daemon

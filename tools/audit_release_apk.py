@@ -10,6 +10,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+MIN_TRUE_VMP_METHODS = 3  # Reject anchor-only VMP builds.
+
 EXPECTED_SEALED = {
     "alvsia_bridge_impl.alv",
     "alvsia_metadata.alv",
@@ -167,8 +169,57 @@ def _manifest_declares_permission(data: bytes, permission: str) -> bool:
     return False
 
 
-def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report: list[str]) -> None:
-    """Validate Xop settings only after packaging; baseline absence is informational."""
+def _audit_code_bin(code_bin_bytes: bytes | None, check, report: list[str]) -> None:
+    """Validate the XOP code.bin v4 structure; size is proportional to selected methods."""
+    if code_bin_bytes is None:
+        check(False, "Xop protected code payload packaged")
+        return
+    if len(code_bin_bytes) < 10:
+        check(False, "Xop code.bin v4 contains structurally valid protected method records")
+        return
+    import struct
+    version, dex_count = struct.unpack_from("<HH", code_bin_bytes, 0)
+    header_size = 4 + 4 * dex_count
+    valid = version == 4 and 1 <= dex_count <= 64 and header_size <= len(code_bin_bytes)
+    offsets = []
+    if valid:
+        offsets = list(struct.unpack_from("<" + "I" * dex_count, code_bin_bytes, 4))
+        valid = all(header_size <= off <= len(code_bin_bytes) - 6 for off in offsets)
+        valid = valid and offsets == sorted(set(offsets))
+    method_total = 0
+    if valid:
+        for index, off in enumerate(offsets):
+            boundary = offsets[index + 1] if index + 1 < len(offsets) else len(code_bin_bytes)
+            dex_number, method_count = struct.unpack_from("<IH", code_bin_bytes, off)
+            if dex_number > 64 or method_count < 1:
+                valid = False
+                break
+            cursor = off + 6
+            method_total += method_count
+            for _ in range(method_count):
+                if cursor + 12 > boundary:
+                    valid = False
+                    break
+                _method_index, plain_size, insns_size = struct.unpack_from("<III", code_bin_bytes, cursor)
+                cursor += 12
+                if plain_size < 1 or insns_size < 1 or cursor + insns_size > boundary:
+                    valid = False
+                    break
+                cursor += insns_size
+            if not valid or cursor != boundary:
+                valid = False
+                break
+    check(valid and method_total >= MIN_TRUE_VMP_METHODS,
+          f"Xop code.bin v4 protects at least {MIN_TRUE_VMP_METHODS} methods (not anchor-only)")
+    if valid:
+        report.append(f"INFO Xop True-VMP code.bin dex_records={dex_count} protected_methods={method_total} required_minimum={MIN_TRUE_VMP_METHODS}")
+    else:
+        report.append("INFO Xop code.bin failed v4 structure validation")
+
+
+def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report: list[str],
+                      code_bin_bytes: bytes | None = None) -> None:
+    """Validate runtime-readable XOP metadata and actual protected method records."""
     if config_bytes is None:
         if required:
             check(False, "Xop protector config packaged")
@@ -183,6 +234,15 @@ def _audit_xop_config(config_bytes: bytes | None, required: bool, check, report:
     check(isinstance(xop_config, dict), "Xop protector config is valid JSON")
     if not isinstance(xop_config, dict):
         return
+    # Runtime source confirms vmp_lru is the decrypted-image LRU capacity,
+    # not an enable/disable switch. The native runtime clamps it to [1, 256].
+    check(type(xop_config.get("vmp_lru")) is int
+          and 1 <= xop_config.get("vmp_lru") <= 256,
+          "Xop VMP image-cache capacity is within runtime bounds")
+    check(bool(re.fullmatch(r"[0-9a-f]{64}", str(xop_config.get("_hmac", "")))),
+          "Xop config integrity HMAC is populated")
+    _audit_code_bin(code_bin_bytes, check, report)
+    report.append("INFO Xop config is runtime-readable JSON; verify native _hmac enforcement rather than treating JSON secrecy as a security control")
     check(xop_config.get("protect_so") is True, "Xop native SO protection enabled")
     check(xop_config.get("detect_proxy") is True and xop_config.get("net_guard") is True,
           "Xop proxy detection and NetGuard enabled")
@@ -219,7 +279,10 @@ def main() -> int:
             names = set(outer.namelist())
             xop_config_name = "assets/protector/config.json"
             config_bytes = outer.read(xop_config_name) if xop_config_name in names else None
-            _audit_xop_config(config_bytes, REQUIRE_XOP_PROVENANCE, check, report)
+            code_bin_name = "assets/protector/code.bin"
+            code_bin_bytes = outer.read(code_bin_name) if code_bin_name in names else None
+            _audit_xop_config(config_bytes, REQUIRE_XOP_PROVENANCE, check, report,
+                              code_bin_bytes=code_bin_bytes)
             version_metadata = sorted(
                 n for n in names
                 if n.startswith("META-INF/") and n.lower().endswith(".version")
@@ -232,6 +295,10 @@ def main() -> int:
             check(not packaged_forbidden,
                   "sensitive local rebrand/build metadata absent from APK" if not packaged_forbidden
                   else "forbidden APK metadata entries: " + ", ".join(packaged_forbidden))
+            dex_entries = sorted(n for n in names if re.fullmatch(r"classes(?:[2-9][0-9]*)?\.dex", n))
+            check(bool(dex_entries), "at least one DEX payload packaged")
+            report.append(f"INFO DEX payload count={len(dex_entries)}")
+            check(code_bin_bytes is not None, "Xop protected code payload packaged")
             check("lib/arm64-v8a/librasp_guard.so" in names, "native RASP library packaged")
             unluac_entry = "lib/arm64-v8a/libunluac-cli.so"
             check(unluac_entry in names, "Android ARM64 Smart Lua native decompiler packaged")

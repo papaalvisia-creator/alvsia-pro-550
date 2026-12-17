@@ -354,6 +354,24 @@ object PythonBridgeRunner {
             val bridgeFailed = (explicitFalse && !explicitTrue) || hasErrorLine || (!explicitTrue && !hasSuccessLine)
             return !bridgeFailed to lines
             } finally {
+                // The server grant authorizes exactly this dispatch. Remove both
+                // Python-side copies immediately so a captured JWT cannot authorize
+                // a second subtool call during the remaining 180-second TTL.
+                try {
+                    val clearCore = callAttr.invoke(coreModule, "_alvsia_clear_operation_proof", emptyArray<Any?>())
+                    closePyObjectQuietly(clearCore)
+                } catch (_: Throwable) {
+                }
+                try {
+                    val ultimateModule = getModule.invoke(py, "alvsia_ultimate")
+                    try {
+                        val clearUltimate = callAttr.invoke(ultimateModule, "_alv_clear_operation_proof", emptyArray<Any?>())
+                        closePyObjectQuietly(clearUltimate)
+                    } finally {
+                        closePyObjectQuietly(ultimateModule)
+                    }
+                } catch (_: Throwable) {
+                }
                 closePyObjectQuietly(coreModule)
             }
             } finally {
